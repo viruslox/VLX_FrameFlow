@@ -1,7 +1,6 @@
 package cameraman
 
 import (
-	"bufio"
 	"bytes"
 	"database/sql"
 	"encoding/json"
@@ -18,17 +17,31 @@ import (
 	"sync"
 	"time"
 
+	"github.com/viruslox/vlx_frameflow/internal/config"
 	"github.com/viruslox/vlx_frameflow/internal/sysutils"
 	_ "modernc.org/sqlite"
 )
 
 var (
-	pingFailCount int
-	pingMutex     sync.Mutex
-	db            *sql.DB
+	db             *sql.DB
+	dbMu           sync.Mutex
+	hwEncoderMu    sync.Mutex
+	hwEncoderCache string
+	hwEncoderTried bool
 )
 
-func init() {
+// ensureDB lazily initializes the SQLite database connection on first use
+// without triggering boot auto-resume (which is reserved for InitAndResume).
+func ensureDB() error {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	if db != nil {
+		return nil
+	}
+	return initDBLocked()
+}
+
+func initDBLocked() error {
 	settings := LoadSettings()
 	dsn := settings["DB_DSN"]
 	if dsn == "" {
@@ -38,12 +51,9 @@ func init() {
 		dsn = "/opt/VLX_FrameFlow/var/frameflow.db"
 	}
 
-	var err error
-
-	// Create directory if it doesn't exist
 	dbDir := filepath.Dir(dsn)
 	if err := os.MkdirAll(dbDir, 0755); err != nil {
-		fmt.Printf("Failed to create database directory: %v\n", err)
+		return fmt.Errorf("failed to create database directory: %w", err)
 	}
 
 	dbDSN := dsn
@@ -53,11 +63,11 @@ func init() {
 		dbDSN += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 	}
 
-	db, err = sql.Open("sqlite", dbDSN)
+	conn, err := sql.Open("sqlite", dbDSN)
 	if err != nil {
-		fmt.Printf("Failed to open database: %v\n", err)
-		return
+		return fmt.Errorf("failed to open database: %w", err)
 	}
+	db = conn
 
 	// Migrate any pre-slot schema (keyed by id) to the slot-keyed layout.
 	if tableExists("cameraman_devices") && !columnExists("cameraman_devices", "slot") {
@@ -74,14 +84,21 @@ func init() {
 		status TEXT
 	)`)
 	if err != nil {
-		fmt.Printf("Failed to create table: %v\n", err)
+		return fmt.Errorf("failed to create table: %w", err)
+	}
+	return nil
+}
+
+// InitAndResume initializes the cameraman SQLite database and resumes any slots
+// that were previously marked as 'running'. It is invoked explicitly by the API
+// server daemon startup rather than package init(), preventing short-lived CLI
+// commands from spawning background stream goroutines.
+func InitAndResume() {
+	if err := ensureDB(); err != nil {
+		fmt.Printf("[Cameraman Boot] Database initialization failed: %v\n", err)
 		return
 	}
 
-	// Boot sync: resume each previously-running slot from its stored hardware
-	// selector. Collect the rows first, then clear the stale running flags so
-	// the slot/device overlap guards in StartStream don't reject the resume;
-	// each successful StartStream re-marks its own slot running.
 	type bootUnit struct{ slot, camID string }
 	var toResume []bootUnit
 	rows, err := db.Query("SELECT slot, cam_id FROM cameraman_devices WHERE status='running'")
@@ -99,7 +116,6 @@ func init() {
 			fmt.Printf("[Cameraman Boot] Failed to clear stale running flags: %v\n", err)
 		}
 		for _, u := range toResume {
-			// We don't want to block init, so run in a goroutine
 			go func(camID, slot string) {
 				if err := StartStream(camID, slot); err != nil {
 					fmt.Printf("[Cameraman Boot] Auto-start failed %s (slot %s): %v\n", camID, slot, err)
@@ -669,7 +685,89 @@ func parseFPS(fpsStr string) float64 {
 	return fps
 }
 
+// DetectHardwareH264Encoder probes FFmpeg once (cached) for a functional
+// Rockchip MPP (h264_rkmpp) or V4L2 M2M (h264_v4l2m2m) hardware encoder.
+// Returns the verified encoder name or "" if unavailable.
+func DetectHardwareH264Encoder() string {
+	hwEncoderMu.Lock()
+	defer hwEncoderMu.Unlock()
+	if hwEncoderTried {
+		return hwEncoderCache
+	}
+	hwEncoderTried = true
+
+	encodersOut, err := sysutils.RunCommand(5*time.Second, "ffmpeg", "-hide_banner", "-encoders")
+	if err != nil {
+		return ""
+	}
+
+	candidates := []string{"h264_rkmpp", "h264_v4l2m2m"}
+	for _, enc := range candidates {
+		if !strings.Contains(encodersOut, enc) {
+			continue
+		}
+		// Verify the encoder actually initializes on this hardware
+		_, testErr := sysutils.RunCommand(
+			5*time.Second,
+			"ffmpeg", "-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c=black:s=128x128:r=30",
+			"-frames:v", "1", "-c:v", enc, "-f", "null", "-",
+		)
+		if testErr == nil {
+			hwEncoderCache = enc
+			return enc
+		}
+	}
+	return ""
+}
+
+// normalizeVideoPreset validates a libx264 preset name, defaulting to "veryfast"
+// for higher visual quality on 8-core RK3588 SBCs compared to "ultrafast".
+func normalizeVideoPreset(preset string) string {
+	p := strings.ToLower(strings.TrimSpace(preset))
+	switch p {
+	case "ultrafast", "superfast", "veryfast", "faster", "fast", "medium":
+		return p
+	default:
+		return "veryfast"
+	}
+}
+
+// ResolveVideoCodec builds the FFmpeg video codec flags according to
+// CAM_VIDEO_ENCODER ("auto", "h264_rkmpp", "h264_v4l2m2m", "libx264") and
+// CAM_VIDEO_PRESET (default "veryfast").
+func ResolveVideoCodec(settings map[string]string, isAudioOnly bool) string {
+	preset := normalizeVideoPreset(settings["CAM_VIDEO_PRESET"])
+	if isAudioOnly {
+		return fmt.Sprintf(`-c:v libx264 -preset %s -tune zerolatency -pix_fmt yuv420p -g 30`, preset)
+	}
+
+	encPref := strings.ToLower(strings.TrimSpace(settings["CAM_VIDEO_ENCODER"]))
+	if encPref == "" {
+		encPref = "auto"
+	}
+
+	var hwEnc string
+	switch encPref {
+	case "h264_rkmpp", "h264_v4l2m2m":
+		hwEnc = encPref
+	case "auto":
+		hwEnc = DetectHardwareH264Encoder()
+	}
+
+	if hwEnc == "h264_rkmpp" {
+		return `-c:v h264_rkmpp -g 60`
+	}
+	if hwEnc == "h264_v4l2m2m" {
+		return `-c:v h264_v4l2m2m -num_output_buffers 16 -num_capture_buffers 16 -g 60`
+	}
+
+	return fmt.Sprintf(`-c:v libx264 -preset %s -tune zerolatency`, preset)
+}
+
 func StartStream(cameraID, slot string) error {
+	_ = ensureDB()
+
 	spec, err := ParseCameraID(cameraID)
 	if err != nil {
 		return err
@@ -738,21 +836,21 @@ func StartStream(cameraID, slot string) error {
 
 		if formatName == "default" {
 			videoInput = fmt.Sprintf(`-f v4l2 -framerate %f -video_size %dx%d -i %s`, fps, bestFormat.Width, bestFormat.Height, hwPathVideo)
-			videoCodec = `-c:v libx264 -preset ultrafast -tune zerolatency`
+			videoCodec = ResolveVideoCodec(settings, false)
 		} else if strings.Contains(formatName, "h264") {
 			videoInput = fmt.Sprintf(`-f v4l2 -input_format h264 -framerate %f -video_size %dx%d -i %s`, fps, bestFormat.Width, bestFormat.Height, hwPathVideo)
 			videoCodec = `-c:v copy`
 		} else if strings.Contains(formatName, "mjpg") || strings.Contains(formatName, "mjpeg") {
 			videoInput = fmt.Sprintf(`-f v4l2 -input_format mjpeg -framerate %f -video_size %dx%d -i %s`, fps, bestFormat.Width, bestFormat.Height, hwPathVideo)
-			videoCodec = `-c:v libx264 -preset ultrafast -tune zerolatency`
+			videoCodec = ResolveVideoCodec(settings, false)
 		} else {
 			videoInput = fmt.Sprintf(`-f v4l2 -input_format %s -framerate %f -video_size %dx%d -i %s`, formatName, fps, bestFormat.Width, bestFormat.Height, hwPathVideo)
-			videoCodec = `-c:v libx264 -preset ultrafast -tune zerolatency`
+			videoCodec = ResolveVideoCodec(settings, false)
 		}
 	} else {
 		// Audio-only: synthesize a fixed dark-grey placeholder video.
 		videoInput = fmt.Sprintf(`-f lavfi -i color=c=0x2E2E2E:s=%dx%d:r=15`, maxResWidth, maxResHeight)
-		videoCodec = `-c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 30`
+		videoCodec = ResolveVideoCodec(settings, true)
 	}
 
 	// 2. Audio Mapping & Fallback Strategy.
@@ -859,6 +957,8 @@ func StartStream(cameraID, slot string) error {
 }
 
 func StopStream(slot string) error {
+	_ = ensureDB()
+
 	slot, err := normalizeSlot(slot)
 	if err != nil {
 		return err
@@ -895,6 +995,7 @@ func StopStream(slot string) error {
 }
 
 func StatusStream(slot string) (string, error) {
+	_ = ensureDB()
 	if db == nil {
 		return "", fmt.Errorf("Database not initialized")
 	}
@@ -936,6 +1037,7 @@ func StatusStream(slot string) (string, error) {
 }
 
 func StatusAllStreams() (string, error) {
+	_ = ensureDB()
 	if db == nil {
 		return "No active cameraman services running.", nil
 	}
@@ -1038,52 +1140,6 @@ func ListDevices() (string, error) {
 	return b.String(), nil
 }
 
-func trimQuotes(s string) string {
-	if len(s) >= 2 {
-		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
-			return s[1 : len(s)-1]
-		}
-	}
-	return s
-}
-
 func LoadSettings() map[string]string {
-	settings := make(map[string]string)
-
-	vlxSuiteDir := os.Getenv("VLXsuite_DIR")
-	if vlxSuiteDir == "" {
-		vlxSuiteDir = "/opt/VLX_FrameFlow"
-	}
-	filepaths := []string{filepath.Join(vlxSuiteDir, "etc/frameflow.settings"), "bin/frameflow.settings", "frameflow.settings"}
-
-	var file *os.File
-	var err error
-
-	for _, path := range filepaths {
-		file, err = os.Open(path)
-		if err == nil {
-			break
-		}
-	}
-
-	if err == nil {
-		defer file.Close()
-		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if len(line) == 0 || strings.HasPrefix(line, "#") {
-				continue
-			}
-
-			parts := strings.SplitN(line, "=", 2)
-			if len(parts) == 2 {
-				key := strings.TrimSpace(parts[0])
-				key = strings.TrimPrefix(key, "export ")
-				val := trimQuotes(strings.TrimSpace(parts[1]))
-				settings[key] = val
-			}
-		}
-	}
-
-	return settings
+	return config.LoadSettingsMap("")
 }

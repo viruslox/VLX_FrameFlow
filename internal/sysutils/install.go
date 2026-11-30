@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/viruslox/vlx_frameflow/internal/security"
+	"gopkg.in/yaml.v3"
 )
 
 var installTargetDir = "/opt/VLX_FrameFlow/bin"
@@ -36,6 +37,143 @@ func copyFile(src, dst string, perm os.FileMode) error {
 	return nil
 }
 
+func extractKeyValKey(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return "", false
+	}
+	idx := strings.IndexByte(trimmed, '=')
+	if idx <= 0 {
+		return "", false
+	}
+	key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(trimmed[:idx]), "export "))
+	if key == "" || strings.ContainsAny(key, " \t:") {
+		return "", false
+	}
+	return key, true
+}
+
+func isNumberedCredKey(key string) bool {
+	for _, prefix := range []string{"bkend_user", "bkend_pass"} {
+		if strings.HasPrefix(key, prefix) && len(key) > len(prefix) {
+			suffix := key[len(prefix):]
+			allDigits := true
+			for _, ch := range suffix {
+				if ch < '0' || ch > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mergeKeyValueContent reconstructs a KEY=VALUE settings file following the
+// exact structure, comments, and key ordering of templateStr:
+// - If a key exists in targetStr, the user's line (value) is preserved verbatim.
+// - If a key is missing in targetStr, the template's default line is inserted in position.
+// - Keys present in targetStr that no longer exist in templateStr are pruned
+//   (except extra numbered bkend_userN/bkend_passN credential pairs, which are kept).
+func mergeKeyValueContent(templateStr, targetStr string) string {
+	targetLines := strings.Split(strings.ReplaceAll(targetStr, "\r\n", "\n"), "\n")
+	userLinesByKey := make(map[string]string)
+	var extraCredKeys []string
+
+	for _, l := range targetLines {
+		if key, ok := extractKeyValKey(l); ok {
+			if _, exists := userLinesByKey[key]; !exists {
+				userLinesByKey[key] = l
+				if isNumberedCredKey(key) && key != "bkend_user1" && key != "bkend_pass1" {
+					extraCredKeys = append(extraCredKeys, key)
+				}
+			}
+		}
+	}
+
+	tmplLines := strings.Split(strings.ReplaceAll(templateStr, "\r\n", "\n"), "\n")
+	seenInTemplate := make(map[string]bool)
+	outLines := make([]string, 0, len(tmplLines)+len(extraCredKeys))
+
+	for _, l := range tmplLines {
+		if key, ok := extractKeyValKey(l); ok {
+			seenInTemplate[key] = true
+			if userLine, exists := userLinesByKey[key]; exists {
+				outLines = append(outLines, userLine)
+			} else {
+				outLines = append(outLines, l)
+			}
+		} else {
+			outLines = append(outLines, l)
+		}
+	}
+
+	for _, key := range extraCredKeys {
+		if !seenInTemplate[key] {
+			outLines = append(outLines, userLinesByKey[key])
+		}
+	}
+
+	res := strings.Join(outLines, "\n")
+	if !strings.HasSuffix(res, "\n") {
+		res += "\n"
+	}
+	return res
+}
+
+// syncYAMLNodes synchronizes dest MappingNode against tmpl MappingNode in-place:
+// - Reorders keys to match tmpl
+// - Inserts missing keys from tmpl at their exact template position
+// - Preserves existing user scalar/sequence values untouched
+// - Removes obsolete keys that are no longer present in tmpl (unless tmpl is empty, e.g. dynamic maps like paths.~^cameraman)
+func syncYAMLNodes(dest, tmpl *yaml.Node) {
+	if dest.Kind != yaml.MappingNode || tmpl.Kind != yaml.MappingNode {
+		return
+	}
+	if len(tmpl.Content) == 0 {
+		return
+	}
+
+	destMap := make(map[string]int, len(dest.Content)/2)
+	for j := 0; j+1 < len(dest.Content); j += 2 {
+		destMap[dest.Content[j].Value] = j
+	}
+
+	newContent := make([]*yaml.Node, 0, len(tmpl.Content))
+	for i := 0; i+1 < len(tmpl.Content); i += 2 {
+		tmplKey := tmpl.Content[i]
+		tmplVal := tmpl.Content[i+1]
+
+		if j, found := destMap[tmplKey.Value]; found {
+			dstKey := dest.Content[j]
+			dstVal := dest.Content[j+1]
+
+			if tmplKey.HeadComment != "" {
+				dstKey.HeadComment = tmplKey.HeadComment
+			}
+			if tmplKey.LineComment != "" {
+				dstKey.LineComment = tmplKey.LineComment
+			}
+			if tmplKey.FootComment != "" {
+				dstKey.FootComment = tmplKey.FootComment
+			}
+
+			if tmplVal.Kind == yaml.MappingNode && dstVal.Kind == yaml.MappingNode {
+				syncYAMLNodes(dstVal, tmplVal)
+			} else if tmplVal.LineComment != "" && dstVal.LineComment == "" {
+				dstVal.LineComment = tmplVal.LineComment
+			}
+			newContent = append(newContent, dstKey, dstVal)
+		} else {
+			newContent = append(newContent, tmplKey, tmplVal)
+		}
+	}
+	dest.Content = newContent
+}
+
 func mergeConfigs(templatePath, targetPath string) error {
 	templateContent, err := os.ReadFile(templatePath)
 	if err != nil {
@@ -47,51 +185,40 @@ func mergeConfigs(templatePath, targetPath string) error {
 		return err
 	}
 
-	templateStr := string(templateContent)
-	targetStr := string(targetContent)
-
-	targetLines := strings.Split(targetStr, "\n")
-	targetMap := make(map[string]bool)
-	for _, l := range targetLines {
-		trimmed := strings.TrimSpace(l)
-		if strings.Contains(trimmed, "=") && !strings.HasPrefix(trimmed, "#") {
-			key := strings.SplitN(trimmed, "=", 2)[0]
-			targetMap[key] = true
-		} else if strings.HasPrefix(trimmed, "#") {
-			targetMap[trimmed] = true
+	// Detect whether the template is KEY=VALUE or YAML (e.g. mediamtx_*.settings.template)
+	hasKeyVal := false
+	for _, l := range strings.Split(string(templateContent), "\n") {
+		if _, ok := extractKeyValKey(l); ok {
+			hasKeyVal = true
+			break
 		}
 	}
 
-	var missing []string
-	for _, l := range strings.Split(templateStr, "\n") {
-		trimmed := strings.TrimSpace(l)
-		if trimmed == "" {
-			continue
+	var outBytes []byte
+	if hasKeyVal {
+		outBytes = []byte(mergeKeyValueContent(string(templateContent), string(targetContent)))
+	} else {
+		var tmplNode, destNode yaml.Node
+		if err := yaml.Unmarshal(templateContent, &tmplNode); err != nil {
+			return err
 		}
-		if strings.Contains(trimmed, "=") && !strings.HasPrefix(trimmed, "#") {
-			key := strings.SplitN(trimmed, "=", 2)[0]
-			if !targetMap[key] {
-				missing = append(missing, l)
-			}
-		} else if strings.HasPrefix(trimmed, "#") {
-			if !targetMap[trimmed] {
-				missing = append(missing, l)
-			}
+		if err := yaml.Unmarshal(targetContent, &destNode); err != nil {
+			return err
 		}
-	}
-
-	if len(missing) > 0 {
-		if !strings.HasSuffix(targetStr, "\n") && targetStr != "" {
-			targetStr += "\n"
+		if len(tmplNode.Content) > 0 && len(destNode.Content) > 0 &&
+			tmplNode.Content[0].Kind == yaml.MappingNode && destNode.Content[0].Kind == yaml.MappingNode {
+			syncYAMLNodes(destNode.Content[0], tmplNode.Content[0])
 		}
-		targetStr += strings.Join(missing, "\n") + "\n"
-		err = os.WriteFile(targetPath, []byte(targetStr), 0644)
+		outBytes, err = yaml.Marshal(&destNode)
 		if err != nil {
 			return err
 		}
-		Info("Merged new missing configuration into %s", targetPath)
 	}
 
+	if err := os.WriteFile(targetPath, outBytes, 0644); err != nil {
+		return err
+	}
+	Info("Synchronized configuration %s with template %s", targetPath, filepath.Base(templatePath))
 	return nil
 }
 
@@ -303,7 +430,7 @@ func InstallBinary(isServer bool) error {
 		Info("Warning: SetupServiceUser completed with errors: %v", err)
 	}
 
-	// Update FRAMEFLOW_USER in frameflow.settings
+	// Only set FRAMEFLOW_USER in frameflow.settings if it is currently empty or still at default "frameflow"
 	settingsName := "frameflow.settings"
 	settingsPath := filepath.Join(installConfigDir, settingsName)
 	if _, err := os.Stat(settingsPath); err == nil {
@@ -311,8 +438,14 @@ func InstallBinary(isServer bool) error {
 		if err == nil {
 			var newLines []string
 			for _, line := range strings.Split(string(settingsContent), "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "FRAMEFLOW_USER=") {
-					newLines = append(newLines, fmt.Sprintf("FRAMEFLOW_USER=\"%s\"", selectedUser))
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "FRAMEFLOW_USER=") {
+					val := strings.Trim(strings.TrimPrefix(trimmed, "FRAMEFLOW_USER="), "\"'")
+					if val == "" || val == "frameflow" {
+						newLines = append(newLines, fmt.Sprintf("FRAMEFLOW_USER=\"%s\"", selectedUser))
+					} else {
+						newLines = append(newLines, line)
+					}
 				} else {
 					newLines = append(newLines, line)
 				}

@@ -245,3 +245,52 @@ func TestGetAudioDevice(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveVideoCodec(t *testing.T) {
+	tests := []struct {
+		name        string
+		settings    map[string]string
+		isAudioOnly bool
+		expected    string
+	}{
+		{
+			name:        "Default libx264 veryfast preset",
+			settings:    map[string]string{"CAM_VIDEO_ENCODER": "libx264"},
+			isAudioOnly: false,
+			expected:    "-c:v libx264 -preset veryfast -tune zerolatency",
+		},
+		{
+			name:        "Custom libx264 faster preset",
+			settings:    map[string]string{"CAM_VIDEO_ENCODER": "libx264", "CAM_VIDEO_PRESET": "faster"},
+			isAudioOnly: false,
+			expected:    "-c:v libx264 -preset faster -tune zerolatency",
+		},
+		{
+			name:        "Explicit RK3588 MPP hardware encoder",
+			settings:    map[string]string{"CAM_VIDEO_ENCODER": "h264_rkmpp"},
+			isAudioOnly: false,
+			expected:    "-c:v h264_rkmpp -g 60",
+		},
+		{
+			name:        "Explicit V4L2 M2M hardware encoder",
+			settings:    map[string]string{"CAM_VIDEO_ENCODER": "h264_v4l2m2m"},
+			isAudioOnly: false,
+			expected:    "-c:v h264_v4l2m2m -num_output_buffers 16 -num_capture_buffers 16 -g 60",
+		},
+		{
+			name:        "Audio-only placeholder uses libx264 with configured preset",
+			settings:    map[string]string{"CAM_VIDEO_ENCODER": "h264_rkmpp", "CAM_VIDEO_PRESET": "fast"},
+			isAudioOnly: true,
+			expected:    "-c:v libx264 -preset fast -tune zerolatency -pix_fmt yuv420p -g 30",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ResolveVideoCodec(tt.settings, tt.isAudioOnly)
+			if got != tt.expected {
+				t.Errorf("ResolveVideoCodec() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}

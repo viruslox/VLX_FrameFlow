@@ -21,14 +21,18 @@
 
 <style>
   .card {
-    background: #f4f4f4;
-    padding: 1rem;
+    background: #1e1e2e;
+    color: #e2e8f0;
+    padding: 1.25rem;
     border-radius: 8px;
     margin-bottom: 1rem;
     text-align: center;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.08);
   }
   h2 {
     margin-top: 0;
+    color: #ffffff;
   }
   .metrics {
     display: flex;
@@ -52,9 +56,9 @@
   .temps {
     margin-top: 0.8rem;
     padding-top: 0.8rem;
-    border-top: 1px solid #ccc;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
     font-size: 0.95rem;
-    color: #555;
+    color: #a5b4fc;
     flex-wrap: wrap;
     justify-content: center;
     gap: 1rem;
@@ -62,14 +66,5 @@
   .temp-item {
     flex: 0 0 auto;
     text-align: center;
-  }
-  @media (prefers-color-scheme: dark) {
-    .card {
-      background: #333;
-    }
-    .temps {
-      border-top-color: #555;
-      color: #aaa;
-    }
   }
 </style>

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/viruslox/vlx_frameflow/internal/config"
 	"github.com/viruslox/vlx_frameflow/internal/sysutils"
 )
 
@@ -15,29 +16,9 @@ var runCommand = sysutils.RunCommand
 var runCommandWithEnv = sysutils.RunCommandWithEnv
 
 func loadEnv() {
-	vlxSuiteDir := os.Getenv("VLXsuite_DIR")
-	if vlxSuiteDir == "" {
-		vlxSuiteDir = "/opt/VLX_FrameFlow"
-	}
-	settingsFile := filepath.Join(vlxSuiteDir, "etc", "frameflow.settings")
-
-	content, err := os.ReadFile(settingsFile)
-	if err == nil {
-		lines := strings.Split(string(content), "\n")
-		for _, line := range lines {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			parts := strings.SplitN(line, "=", 2)
-			if len(parts) == 2 {
-				key := strings.TrimSpace(parts[0])
-				val := strings.TrimSpace(parts[1])
-				val = strings.Trim(val, `"'`)
-				if os.Getenv(key) == "" {
-					os.Setenv(key, val)
-				}
-			}
+	for key, val := range config.LoadSettingsMap("") {
+		if os.Getenv(key) == "" {
+			os.Setenv(key, val)
 		}
 	}
 }
@@ -395,13 +376,6 @@ func Status() string {
 	} else {
 		userEnv = getUserEnv()
 		systemctlArgs = []string{"systemctl", "--user"}
-	}
-
-	_, err := runCommandWithEnv(10*time.Second, userEnv, systemctlArgs[0], append(systemctlArgs[1:], "is-active", "--quiet", unitName)...)
-	if err != nil {
-		// Not active or crashed
-		runCommandWithEnv(10*time.Second, userEnv, systemctlArgs[0], append(systemctlArgs[1:], "stop", unitName)...)
-		runCommandWithEnv(10*time.Second, userEnv, systemctlArgs[0], append(systemctlArgs[1:], "kill", unitName)...)
 	}
 
 	out, _ := runCommandWithEnv(10*time.Second, userEnv, systemctlArgs[0], append(systemctlArgs[1:], "status", unitName, "--no-pager")...)

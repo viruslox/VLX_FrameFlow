@@ -11,11 +11,3 @@ func GetSystemUsage() SystemUsage {
 		Temps: make(map[string]float64),
 	}
 }
-
-func GetGPSData() string {
-	return ""
-}
-
-func GetFFmpegLogs() string {
-	return ""
-}

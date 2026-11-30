@@ -18,9 +18,8 @@
   }
 
   const modules = [
-    { id: 'client', name: "Network Client", paths: { start: "frameflow/client/start", stop: "frameflow/client/stop", status: "frameflow/client/status", reset: "frameflow/client/reset" } },
+    { id: 'bonding', name: "Network Bonding", paths: { start: "frameflow/client/start", stop: "frameflow/client/stop", status: "frameflow/bonding/status", reset: "frameflow/client/reset" } },
     { id: 'ap', name: "Access Point", paths: { start: "frameflow/ap/start", stop: "frameflow/ap/stop", status: "frameflow/ap/status" } },
-    { id: 'bonding', name: "Bonding", paths: { start: "frameflow/bonding/start", stop: "frameflow/bonding/stop", status: "frameflow/bonding/status" } },
     { id: 'gps', name: "GPS Tracking", paths: { start: "gps/start", stop: "gps/stop", status: "gps/status" } },
     { id: 'mediamtx', name: "MediaMTX Core", paths: { start: "mediamtx/start", stop: "mediamtx/stop", status: "mediamtx/status" } },
     { id: 'cameraman', name: "Cameraman", paths: { start: "cameraman/start", stop: "cameraman/stop", status: "cameraman/status", listDev: "cameraman/list-dev" } },
@@ -30,12 +29,25 @@
   let rawStates = $state({});
   let pollingInterval;
 
-  let videoIds = $state([]);
-  let audioIds = $state([]);
+  let videoDevices = $state([]);
+  let audioDevices = $state([]);
   let selectedVideo = $state("");      // "" = None (V0)
   let selectedAudio = $state("auto");  // "auto" = bare V<n> sysfs pairing; "" = None (A0)
   let slotHi = $state("");
   let slotLo = $state("");
+
+  // Parse active running slots from rawStates['cameraman'] (e.g. "● 01 (V1) - running")
+  let activeSlots = $derived.by(() => {
+    const raw = rawStates['cameraman'] || "";
+    const slots = [];
+    for (const line of raw.split('\n')) {
+      const m = line.match(/●\s*(\d{2})\s*\(([^)]+)\)\s*-\s*([^\s,]+)/);
+      if (m) {
+        slots.push({ slot: m[1], device: m[2], state: m[3] });
+      }
+    }
+    return slots;
+  });
 
   // Build the VxAy hardware selector from the two pickers. Returns null for
   // invalid combinations (nothing real, or Auto audio without a video source).
@@ -77,8 +89,8 @@
       const data = await res.json();
       const output = data.output || "";
 
-      const vIds = [];
-      const aIds = [];
+      const vDevs = [];
+      const aDevs = [];
 
       const lines = output.split('\n');
       let parsingVideo = false;
@@ -97,30 +109,46 @@
         }
 
         if (parsingVideo) {
-          const match = line.match(/^\s*(V\d+)\s*\|/);
-          if (match) vIds.push(match[1]);
+          const fullMatch = line.match(/^\s*(V\d+)\s*\|\s*([^|]+)\|\s*(.+)$/);
+          if (fullMatch) {
+            const id = fullMatch[1].trim();
+            const hw = fullMatch[2].trim();
+            const desc = fullMatch[3].trim();
+            vDevs.push({ id, label: `${id} — ${desc} (${hw})` });
+          } else {
+            const match = line.match(/^\s*(V\d+)\s*\|/);
+            if (match) vDevs.push({ id: match[1], label: match[1] });
+          }
         }
         if (parsingAudio) {
-          const match = line.match(/^\s*(A\d+)\s*\|/);
-          if (match) aIds.push(match[1]);
+          const fullMatch = line.match(/^\s*(A\d+)\s*\|\s*([^|]+)\|\s*(.+)$/);
+          if (fullMatch) {
+            const id = fullMatch[1].trim();
+            const hw = fullMatch[2].trim();
+            const desc = fullMatch[3].trim();
+            aDevs.push({ id, label: `${id} — ${desc} (${hw})` });
+          } else {
+            const match = line.match(/^\s*(A\d+)\s*\|/);
+            if (match) aDevs.push({ id: match[1], label: match[1] });
+          }
         }
       }
 
-      videoIds = vIds;
-      audioIds = aIds;
+      videoDevices = vDevs;
+      audioDevices = aDevs;
 
       // Default video to the first camera (or None when there is no capture
       // device); audio defaults to Auto. For an audio-only box (no video),
       // fall back to the first real audio card so the combo is valid.
-      if (!selectedVideo && vIds.length > 0) selectedVideo = vIds[0];
-      if (vIds.length === 0) selectedVideo = "";
-      if (selectedVideo === "" && selectedAudio === "auto" && aIds.length > 0) {
-        selectedAudio = aIds[0];
+      if (!selectedVideo && vDevs.length > 0) selectedVideo = vDevs[0].id;
+      if (vDevs.length === 0) selectedVideo = "";
+      if (selectedVideo === "" && selectedAudio === "auto" && aDevs.length > 0) {
+        selectedAudio = aDevs[0].id;
       }
     } catch (err) {
       console.error("Failed to fetch devlist", err);
-      videoIds = [];
-      audioIds = [];
+      videoDevices = [];
+      audioDevices = [];
     }
   };
 
@@ -298,6 +326,33 @@
     padding: 0.25rem 0.5rem;
     font-size: 0.8rem;
   }
+  .active-slots {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.75rem;
+    padding: 0.6rem;
+    background: #141422;
+    border: 1px solid rgba(74, 222, 128, 0.25);
+    border-radius: 6px;
+  }
+  .slot-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.85rem;
+    color: #e2e8f0;
+  }
+  .slot-stop-btn {
+    background: #7f1d1d;
+    color: #fecaca;
+    padding: 0.2rem 0.6rem;
+    font-size: 0.78rem;
+    border-radius: 4px;
+  }
+  .slot-stop-btn:hover {
+    background: #991b1b;
+  }
 </style>
 
 <div>
@@ -319,7 +374,18 @@
 
         {#if mod.id === 'bonding' && rawStates[mod.id]}
           <div class="lcd-display">
-            {@html ansiConvert.toHtml(rawStates[mod.id].split('\n').filter(line => line.includes('MPTCP Proxy') || line.includes('MLVPN Tunnel')).join('\n'))}
+            {@html ansiConvert.toHtml(rawStates[mod.id].split('\n').filter(line => line.includes('MPTCP Proxy') || line.includes('MLVPN Tunnel') || line.includes('MLVPN Peer')).join('\n'))}
+          </div>
+        {/if}
+
+        {#if mod.id === 'cameraman' && activeSlots.length > 0}
+          <div class="active-slots">
+            {#each activeSlots as s (s.slot)}
+              <div class="slot-row">
+                <span>● Slot <strong>{s.slot}</strong> ({s.device})</span>
+                <button class="slot-stop-btn" onclick={() => execCommand(mod.name, ep(mod.paths.stop), 'Stop', { slot: s.slot })}>Stop</button>
+              </div>
+            {/each}
           </div>
         {/if}
 
@@ -330,8 +396,8 @@
                 Video
                 <select bind:value={selectedVideo}>
                   <option value="">None (V0)</option>
-                  {#each videoIds as v}
-                    <option value={v}>{v}</option>
+                  {#each videoDevices as v (v.id)}
+                    <option value={v.id}>{v.label}</option>
                   {/each}
                 </select>
               </label>
@@ -340,8 +406,8 @@
                 <select bind:value={selectedAudio}>
                   <option value="auto">Auto</option>
                   <option value="">None (A0)</option>
-                  {#each audioIds as a}
-                    <option value={a}>{a}</option>
+                  {#each audioDevices as a (a.id)}
+                    <option value={a.id}>{a.label}</option>
                   {/each}
                 </select>
               </label>
@@ -362,7 +428,7 @@
               onclick={() => execCommand(mod.name, ep(mod.paths.start), 'Start', { device: selectedCameraId, slot: slotStr })}>Start</button>
             <button disabled={!slotStr} title={slotStr ? '' : 'Enter the NN of the slot to stop'} onclick={() => execCommand(mod.name, ep(mod.paths.stop), 'Stop', { slot: slotStr })}>Stop</button>
             <button onclick={() => execCommand(mod.name, ep(mod.paths.status), 'Status', slotStr ? { slot: slotStr } : null)}>Status</button>
-          {:else if mod.id !== 'bonding'}
+          {:else}
             <button onclick={() => execCommand(mod.name, ep(mod.paths.start), 'Start', null)}>Start</button>
             <button onclick={() => execCommand(mod.name, ep(mod.paths.stop), 'Stop', null)}>Stop</button>
             <button onclick={() => execCommand(mod.name, ep(mod.paths.status), 'Status', null)}>Status</button>

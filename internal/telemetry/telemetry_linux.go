@@ -436,22 +436,6 @@ func getIPs() (map[int]string, map[int]string) {
 	return ipv4s, ipv6s
 }
 
-func GetGPSData() string {
-	out, err := NewExecutor().Run("VLX_gps_tracker", "log")
-	if err != nil {
-		return ""
-	}
-	return out
-}
-
-func GetFFmpegLogs() string {
-	out, err := NewExecutor().Run("VLX_cameraman", "log")
-	if err != nil {
-		return ""
-	}
-	return string(out)
-}
-
 func getLinks() map[string]int {
 	links := make(map[string]int)
 	tabLink, err := syscall.NetlinkRIB(syscall.RTM_GETLINK, syscall.AF_UNSPEC)

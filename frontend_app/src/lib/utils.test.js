@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatBytes, parseServiceStatus } from './utils';
+import { formatBytes, formatBitrate, parseServiceStatus } from './utils';
 
 describe('formatBytes', () => {
   it('returns "0 B" for 0 bytes', () => {
@@ -92,5 +92,18 @@ describe('parseServiceStatus', () => {
     expect(parseServiceStatus('')).toEqual({ state: 'unknown', color: 'orange', label: 'Unknown' });
     expect(parseServiceStatus(null)).toEqual({ state: 'unknown', color: 'orange', label: 'Unknown' });
     expect(parseServiceStatus(undefined)).toEqual({ state: 'unknown', color: 'orange', label: 'Unknown' });
+  });
+});
+
+describe('formatBitrate', () => {
+  it('returns "0 bps" for 0 or invalid inputs', () => {
+    expect(formatBitrate(0)).toBe('0 bps');
+    expect(formatBitrate(-10)).toBe('0 bps');
+    expect(formatBitrate(null)).toBe('0 bps');
+  });
+
+  it('formats Kbps and Mbps correctly from bytes/sec', () => {
+    expect(formatBitrate(12500)).toBe('100.0 Kbps'); // 12500 * 8 = 100,000 bps
+    expect(formatBitrate(625000)).toBe('5.00 Mbps'); // 625000 * 8 = 5,000,000 bps
   });
 });

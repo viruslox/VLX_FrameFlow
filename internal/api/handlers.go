@@ -77,6 +77,7 @@ func (a *API) RegisterRoutes(r *gin.Engine, isServer bool) {
 		frameflow.POST("/bonding/stop", HandleBondingStop)
 		frameflow.POST("/bonding/status", HandleBondingStatus)
 		frameflow.GET("/bonding/status", HandleBondingStatus)
+		frameflow.POST("/bonding/reset", HandleClientReset)
 	}
 
 	// Group: /api/cameraman
@@ -311,12 +312,24 @@ func HandleAPStatus(c *gin.Context) {
 
 // --- Bonding Handlers ---
 func HandleBondingStart(c *gin.Context) {
-	if err := network.SetupMlvpnBonding(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "MLVPN setup failed: " + err.Error()})
+	role := os.Getenv("FRAMEFLOW_ROLE")
+	if role == "SERVER" {
+		if _, err := sysutils.RunCommand(10*time.Second, "systemctl", "start", "frameflow-mptcp-proxy.service"); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start mptcp proxy: " + err.Error()})
+			return
+		}
+		if _, err := sysutils.RunCommand(10*time.Second, "systemctl", "start", "frameflow-mlvpn.service"); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start mlvpn: " + err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "bonding started"})
 		return
 	}
-	// Also attempt to set up mptcp proxy if part of bonding start sequence (based on system scripts context)
-	network.SetupMptcpProxy()
+
+	if err := network.ClientStart(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"status": "bonding started"})
 }
 

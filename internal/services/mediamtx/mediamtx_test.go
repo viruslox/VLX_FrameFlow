@@ -268,9 +268,8 @@ func TestStatusMediaMTX(t *testing.T) {
 
 	runCommandWithEnv = func(timeout time.Duration, env []string, name string, args ...string) (string, error) {
 		cmdStr := name + " " + strings.Join(args, " ")
-		if strings.Contains(cmdStr, "systemctl") && strings.Contains(cmdStr, "is-active") && strings.Contains(cmdStr, "frameflow-mediamtx") {
-			// Simulate active so fallback cleanup is not triggered
-			return "", nil
+		if strings.Contains(cmdStr, "stop") || strings.Contains(cmdStr, "kill") {
+			t.Fatalf("Status() must be read-only and never call stop or kill, got: %s", cmdStr)
 		}
 		if strings.Contains(cmdStr, "systemctl") && strings.Contains(cmdStr, "status") && strings.Contains(cmdStr, "frameflow-mediamtx") {
 			return "active (running)", nil

@@ -8,6 +8,23 @@ export function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, validIndex)).toFixed(2)) + " " + sizes[validIndex];
 }
 
+export function formatBitrate(bytesPerSec) {
+  if (typeof bytesPerSec !== 'number' || isNaN(bytesPerSec) || bytesPerSec <= 0) {
+    return "0 bps";
+  }
+  const bitsPerSec = bytesPerSec * 8;
+  if (bitsPerSec >= 1e9) {
+    return (bitsPerSec / 1e9).toFixed(2) + " Gbps";
+  }
+  if (bitsPerSec >= 1e6) {
+    return (bitsPerSec / 1e6).toFixed(2) + " Mbps";
+  }
+  if (bitsPerSec >= 1e3) {
+    return (bitsPerSec / 1e3).toFixed(1) + " Kbps";
+  }
+  return Math.round(bitsPerSec) + " bps";
+}
+
 export function parseServiceStatus(rawStatus) {
     if (!rawStatus) return { state: 'unknown', color: 'orange', label: 'Unknown' };
 

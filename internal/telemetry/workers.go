@@ -31,42 +31,4 @@ func StartWorkers(broadcast func([]byte)) {
 			time.Sleep(1 * time.Second)
 		}
 	}()
-
-	// GPS Data Worker (Every 5 seconds)
-	go func() {
-		for {
-			gpsData := GetGPSData()
-			if gpsData != "" {
-				payload := TelemetryPayload{
-					Type:      "gps_data",
-					Timestamp: time.Now().Unix(),
-					Data:      gpsData,
-				}
-				data, err := json.Marshal(payload)
-				if err == nil {
-					broadcast(data)
-				}
-			}
-			time.Sleep(5 * time.Second)
-		}
-	}()
-
-	// FFmpeg Logs Worker (Every 5 seconds)
-	go func() {
-		for {
-			ffmpegLogs := GetFFmpegLogs()
-			if ffmpegLogs != "" {
-				payload := TelemetryPayload{
-					Type:      "ffmpeg_logs",
-					Timestamp: time.Now().Unix(),
-					Data:      ffmpegLogs,
-				}
-				data, err := json.Marshal(payload)
-				if err == nil {
-					broadcast(data)
-				}
-			}
-			time.Sleep(5 * time.Second)
-		}
-	}()
 }

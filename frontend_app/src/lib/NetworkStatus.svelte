@@ -1,7 +1,36 @@
 <script>
-  import { formatBytes } from "./utils.js";
+  import { formatBytes, formatBitrate } from "./utils.js";
 
   let { interfaces = {} } = $props();
+
+  let prevSample = { ts: 0, bytes: {} };
+  let rates = $state({});
+
+  $effect(() => {
+    const now = Date.now();
+    const dt = prevSample.ts > 0 ? Math.max((now - prevSample.ts) / 1000, 0.2) : 0;
+    const nextRates = {};
+    const nextBytes = {};
+
+    for (const [iface, stats] of Object.entries(interfaces || {})) {
+      const rx = typeof stats?.rx_bytes === "number" ? stats.rx_bytes : 0;
+      const tx = typeof stats?.tx_bytes === "number" ? stats.tx_bytes : 0;
+      nextBytes[iface] = { rx, tx };
+
+      const prev = prevSample.bytes[iface];
+      if (prev && dt > 0) {
+        nextRates[iface] = {
+          rx: rx >= prev.rx ? (rx - prev.rx) / dt : 0,
+          tx: tx >= prev.tx ? (tx - prev.tx) / dt : 0,
+        };
+      } else {
+        nextRates[iface] = { rx: 0, tx: 0 };
+      }
+    }
+
+    prevSample = { ts: now, bytes: nextBytes };
+    rates = nextRates;
+  });
 
   let sortedInterfaces = $derived(
     Object.entries(interfaces).sort(([a], [b]) => {
@@ -22,14 +51,14 @@
           <th>IPv4 + gateway</th>
           <th>IPv6 + gateway</th>
           <th>Link</th>
-          <th>Rx Bytes</th>
-          <th>Tx Bytes</th>
+          <th>Rx (Live / Total)</th>
+          <th>Tx (Live / Total)</th>
         </tr>
       </thead>
       <tbody>
         {#each sortedInterfaces as [iface, stats] (iface)}
           <tr>
-            <td>{iface}</td>
+            <td class="iface-name">{iface}</td>
             <td>
               {stats.ipv4 || "-"}
               {#if stats.ipv4_gw}<br /><span class="gw"
@@ -51,8 +80,14 @@
             >
               {stats.operstate || "UNKNOWN"}
             </td>
-            <td>{formatBytes(stats.rx_bytes)}</td>
-            <td>{formatBytes(stats.tx_bytes)}</td>
+            <td>
+              <span class="rate">{formatBitrate(rates[iface]?.rx ?? stats.rx_rate ?? 0)}</span>
+              <br /><span class="total">{formatBytes(stats.rx_bytes)}</span>
+            </td>
+            <td>
+              <span class="rate">{formatBitrate(rates[iface]?.tx ?? stats.tx_rate ?? 0)}</span>
+              <br /><span class="total">{formatBytes(stats.tx_bytes)}</span>
+            </td>
           </tr>
         {/each}
       </tbody>
@@ -64,14 +99,18 @@
 
 <style>
   .card {
-    background: #f4f4f4;
-    padding: 1rem;
+    background: #1e1e2e;
+    color: #e2e8f0;
+    padding: 1.25rem;
     border-radius: 8px;
     margin-bottom: 1rem;
     text-align: center;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.08);
   }
   h2 {
     margin-top: 0;
+    color: #ffffff;
   }
   table {
     width: 100%;
@@ -82,37 +121,36 @@
   td {
     text-align: left;
     padding: 0.75rem 0.5rem;
-    border-bottom: 1px solid #ddd;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
     vertical-align: top;
+  }
+  th {
+    color: #94a3b8;
+    font-size: 0.9rem;
+  }
+  .iface-name {
+    font-weight: 600;
+    color: #f8fafc;
   }
   .gw {
     font-size: 0.85em;
-    color: #666;
+    color: #94a3b8;
+  }
+  .rate {
+    font-weight: 600;
+    color: #38bdf8;
+    font-family: ui-monospace, monospace;
+  }
+  .total {
+    font-size: 0.82em;
+    color: #94a3b8;
   }
   .link-up {
-    color: #00aa00;
+    color: #4ade80;
     font-weight: bold;
   }
   .link-down {
-    color: #aa0000;
+    color: #f87171;
     font-weight: bold;
-  }
-  @media (prefers-color-scheme: dark) {
-    .card {
-      background: #333;
-    }
-    th,
-    td {
-      border-bottom: 1px solid #555;
-    }
-    .gw {
-      color: #aaa;
-    }
-    .link-up {
-      color: #55ff55;
-    }
-    .link-down {
-      color: #ff5555;
-    }
   }
 </style>

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -124,9 +125,18 @@ func (d *dispatcher) handle(c *gin.Context) {
 
 	name, rest := splitClient(c.Request.URL.Path)
 
-	// A client name is mandatory in relay mode; nothing is served at the unnamed root.
+	// In relay mode, opening the root "/" renders a peer selector landing page
+	// (or redirects directly when exactly one peer is configured).
 	if name == "" {
-		c.String(http.StatusNotFound, "VLX FrameFlow: address a client, e.g. /<client-name>/")
+		if !d.requireBrowserAuth(c) {
+			return
+		}
+		peers := getKnownPeers()
+		if len(peers) == 1 {
+			c.Redirect(http.StatusFound, "/"+peers[0].Name+"/")
+			return
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(renderPeerSelectorHTML(peers)))
 		return
 	}
 
@@ -222,14 +232,13 @@ var (
 	peersMutex   sync.RWMutex
 )
 
-// isKnownClient reports whether name matches a configured peer. It caches the
-// loaded peers and re-reads the registry only if the file modification time
-// changes, ensuring fast checks even under heavy static asset load.
-func isKnownClient(name string) bool {
+// getKnownPeers returns the cached slice of configured peers, reloading from
+// disk only when the file's modification time changes.
+func getKnownPeers() []network.MlvpnPeer {
 	path := network.ServerPeersPath()
 	info, err := os.Stat(path)
 	if err != nil {
-		return false
+		return nil
 	}
 
 	modTime := info.ModTime()
@@ -256,6 +265,35 @@ func isKnownClient(name string) bool {
 		peersMutex.Unlock()
 	}
 
-	_, ok := network.FindPeerByName(currentPeers, name)
+	return currentPeers
+}
+
+// isKnownClient reports whether name matches a configured peer.
+func isKnownClient(name string) bool {
+	_, ok := network.FindPeerByName(getKnownPeers(), name)
 	return ok
+}
+
+func renderPeerSelectorHTML(peers []network.MlvpnPeer) string {
+	var b strings.Builder
+	b.WriteString(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VLX FrameFlow — Select Client</title><style>`)
+	b.WriteString(`body{background:#12121c;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;margin:0;padding:2rem;display:flex;flex-direction:column;align-items:center}`)
+	b.WriteString(`h1{color:#fff;margin-bottom:0.5rem}.sub{color:#94a3b8;margin-bottom:2rem}`)
+	b.WriteString(`.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;width:100%;max-width:720px}`)
+	b.WriteString(`a.peer{background:#1e1e2e;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:1.25rem;text-decoration:none;color:#fff;display:flex;flex-direction:column;gap:0.35rem;transition:border-color 0.2s,background 0.2s}`)
+	b.WriteString(`a.peer:hover{border-color:#6366f1;background:#26263a}.pname{font-size:1.15rem;font-weight:600}.pmeta{font-size:0.85rem;color:#94a3b8;font-family:ui-monospace,monospace}`)
+	b.WriteString(`</style></head><body><h1>VLX FrameFlow Relay</h1><p class="sub">Select a connected field unit (SBC):</p>`)
+	if len(peers) == 0 {
+		b.WriteString(`<p class="sub">No peers configured in peers.yaml.</p>`)
+	} else {
+		b.WriteString(`<div class="grid">`)
+		for _, p := range peers {
+			escName := html.EscapeString(p.Name)
+			b.WriteString(fmt.Sprintf(`<a class="peer" href="/%s/"><span class="pname">%s</span><span class="pmeta">Slot %d · %s</span></a>`,
+				url.PathEscape(p.Name), escName, p.Slot, html.EscapeString(p.ClientTunIP)))
+		}
+		b.WriteString(`</div>`)
+	}
+	b.WriteString(`</body></html>`)
+	return b.String()
 }

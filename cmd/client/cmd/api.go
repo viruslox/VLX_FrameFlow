@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 	"github.com/viruslox/vlx_frameflow/internal/api"
+	"github.com/viruslox/vlx_frameflow/internal/cameraman"
 	"github.com/viruslox/vlx_frameflow/internal/config"
 	"github.com/viruslox/vlx_frameflow/internal/security"
 	"time"
@@ -116,6 +117,9 @@ var apiStartCmd = &cobra.Command{
 		tm := api.NewTicketManager()
 		apiHandlers := api.NewAPI(tm)
 		apiHandlers.RegisterRoutes(r, false) // CLIENT: full local routes
+
+		// Initialize cameraman SQLite database and auto-resume previously running slots
+		cameraman.InitAndResume()
 
 		r.GET("/ws", func(c *gin.Context) {
 			wsHub.HandleWebSocket(c, tm)

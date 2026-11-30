@@ -51,7 +51,7 @@ if command -v npm >/dev/null 2>&1; then
     rm -rf internal/ui/dist/*
     cp -r frontend_app/dist/* internal/ui/dist/
   else
-    TMP_FRONTEND="$(mktemp -d /tmp/vlx_frameflow_ui.XXXXXX)"
+    TMP_FRONTEND="$(mktemp -d "${TMPDIR:-/tmp}/vlx_frameflow_ui.XXXXXX")"
     cp -r frontend_app/. "${TMP_FRONTEND}/"
     ( cd "${TMP_FRONTEND}" && npm ci --no-fund --no-audit && npm run build )
     mkdir -p internal/ui/dist

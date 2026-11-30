@@ -1,5 +1,5 @@
-# VLX FrameFlow User Profile
-# The dedicated, unprivileged user that runs the background services.
+# VLX FrameFlow User Profile (CLIENT / SBC Role)
+# The dedicated, unprivileged user that runs the background services via systemctl --user.
 FRAMEFLOW_USER="frameflow"
 
 # Installation Paths
@@ -10,19 +10,19 @@ VLXsuite_DIR="/opt/VLX_FrameFlow"
 MEDIAMTX_DIR="/opt/mediamtx"
 
 # Wi-Fi AP Password
-# Automatically generated if left empty.
+# Automatically generated during interactive setup if left empty.
 AP_PASSWORD=""
 
 # GPS Tracker
 # gpsd local port (default: 1198)
 GPSPORT="1198"
-# Remote HTTP/HTTPS telemetry endpoint for pushing GPS data
+# Remote HTTP/HTTPS telemetry endpoint for pushing GPS data (e.g. "http://10.1.10.1:8000/api/gps")
 gps_target_url=""
 
-# Network settings
-# Specifies role-aware privilege scoping. Do not manually force unless required.
+# Network & Dual-Protocol Bonding Settings
+# Specifies role-aware privilege scoping. Leave empty for CLIENT role on SBCs.
 FRAMEFLOW_ROLE=""
-# The remote server IP for MLVPN (UDP traffic).
+# The remote server IP for MLVPN (UDP traffic bonding).
 MLVPN_SERVER_IP=""
 # MLVPN tunnel identity (client). Must match this client's peer slot on the
 # server (see the server's etc/peers.yaml). Slot k derives:
@@ -33,19 +33,18 @@ MLVPN_SLOT="0"
 MLVPN_CLIENT_TUN_IP=""
 MLVPN_SERVER_TUN_IP=""
 MLVPN_REMOTE_PORT=""
-# The remote server IP(s) for Shadowsocks bonding (TCP proxy traffic). Supports native Dual-Stack TCP bonding (comma-separated IPv4, IPv6)
+# The remote server IP(s) for Shadowsocks bonding (TCP proxy traffic). Supports native Dual-Stack TCP bonding (comma-separated IPv4, IPv6).
 SHADOWSOCKS_SERVER_IPS=""
-# Password for the MPTCP proxy.
+# Password for the MPTCP Shadowsocks proxy.
 MPTCP_PROXY_PASS=""
-# Key for the single-client MLVPN tunnel.
+# Shared secret key for the MLVPN tunnel (must match the peer's key on the server).
 MLVPN_KEY=""
 
-# Cameraman
+# Cameraman (V4L2 / RK3588 HDMI-RX -> FFmpeg SRT Encoder)
 # DSN utilizes _pragma=journal_mode(WAL)&_pragma=busy_timeout(5000) internally to prevent boot race conditions.
 DB_DSN="/opt/VLX_FrameFlow/var/frameflow.db"
-# SRT target
-# Undergoes strict net/url validation before the encoding pipeline starts.
-SRT_URL="srt://frameflow-server.example:8890?streamid=publish:cam"
+# Base SRT target URL. Undergoes strict net/url validation before the encoding pipeline starts.
+SRT_URL="srt://10.1.10.1:8890?streamid=publish:cameraman"
 # Remote MediaMTX/VisionBridge path prefix. The publish path is <CAM_PATH_PREFIX>_NN
 # (e.g. cameraman_01), where NN is the two-digit slot chosen at start time or
 # auto-assigned to the lowest free slot. Defaults to "cameraman" when unset.
@@ -53,18 +52,28 @@ CAM_PATH_PREFIX="cameraman"
 # User-defined ceilings that the linear absolute-difference fallback algorithm strictly respects.
 CAM_MAX_RESOLUTION="1920x1080"
 CAM_MAX_FPS="30"
+# Video encoder preference for non-H.264 capture sources (e.g. RK3588 HDMI-RX / MJPEG / YUYV):
+# "auto" probes and verifies Rockchip MPP (h264_rkmpp) / V4L2 M2M (h264_v4l2m2m) hardware encoding
+# first and falls back to software libx264. Explicit choices: "auto", "h264_rkmpp", "h264_v4l2m2m", "libx264".
+CAM_VIDEO_ENCODER="auto"
+# libx264 quality preset when software encoding is active ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium").
+# Default "veryfast" leverages the 8-core ARM64 RK3588 (Orange Pi 5 Plus / Radxa Rock 5T) for significantly higher quality than "ultrafast".
+CAM_VIDEO_PRESET="veryfast"
 
-# Client API
+# Client Backend API
 # This is the native backend API on the Client device (SBC).
 # It serves local UI requests and remote requests routed through the Server API relay.
-# Backend API bind address (default: 127.0.0.1).
-bind_address=127.0.0.1
+# Backend API bind address (default: 127.0.0.1; set to 0.0.0.0 or the MLVPN tunnel IP to accept relay calls).
+bind_address="127.0.0.1"
 # Backend API bind port (default: 9090).
-bind_port=9090
+bind_port="9090"
 # Comma-separated list of allowed CORS origins for the API.
 allowed_origins="127.0.0.1"
+# Optional TLS server certificate and key paths for the Client API (auto-generated in /opt/VLX_FrameFlow/certs/ if left empty).
+server_crt="/opt/VLX_FrameFlow/certs/server.crt"
+server_key="/opt/VLX_FrameFlow/certs/server.key"
 
 # Backend Credentials
-# First tier of backend API credentials.
-bkend_user1=admin
-bkend_pass1=admin
+# BasicAuth credentials required by the Client API (supports multiple tiers: bkend_user1/bkend_pass1, bkend_user2/bkend_pass2, ...).
+bkend_user1="admin"
+bkend_pass1="admin"

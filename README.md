@@ -202,6 +202,8 @@ This shell-sourced `KEY="value"` file holds all runtime environment variables (g
 | `use_relay` | Frontend flag: route UI commands through the relay (`true`) or the local Client API (`false`). |
 | `DB_DSN` | SQLite DSN for cameraman config (default `/opt/VLX_FrameFlow/var/frameflow.db`). |
 | `CAM_PATH_PREFIX` | Remote MediaMTX path prefix (default `cameraman`). |
+| `CAM_VIDEO_ENCODER` | Video encoder selection: `auto` (probes RK3588 hardware `h264_rkmpp` / `h264_v4l2m2m`, fallback `libx264`), `h264_rkmpp`, or `libx264`. |
+| `CAM_VIDEO_PRESET` | x264 encoding preset when `libx264` is used (`veryfast` default on 8-core RK3588, `faster`, `fast`, `ultrafast`). |
 | `GPSPORT` / `gps_target_url` | gpsd local port (default `1198`) and remote telemetry endpoint. |
 | `SRT_URL` | Base SRT URL for bonded ingest; strictly validated before use. |
 

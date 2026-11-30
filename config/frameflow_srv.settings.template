@@ -1,4 +1,4 @@
-# VLX FrameFlow Server Profile
+# VLX FrameFlow Server Profile (SERVER / VPS Relay Role)
 # The dedicated, unprivileged user that runs background services inside privilege-dropped systemd units.
 FRAMEFLOW_USER="frameflow"
 
@@ -9,11 +9,11 @@ VLXsuite_DIR="/opt/VLX_FrameFlow"
 # by the daemon's runtime.GOARCH resolution and do not need to be appended here.
 MEDIAMTX_DIR="/opt/mediamtx"
 
-# Network settings
+# Network & Bonding Settings
 # Explicitly sets the system to require root execution for main orchestrator daemons,
 # while utilizing /etc/systemd/system/ and multi-user.target for unit files.
 FRAMEFLOW_ROLE="SERVER"
-# Password for the MPTCP proxy.
+# Password for the MPTCP Shadowsocks proxy.
 MPTCP_PROXY_PASS=""
 # Key for the single-client MLVPN tunnel.
 # MLVPN_KEY is used only for the legacy single-client tunnel (no peers.yaml).
@@ -28,10 +28,15 @@ MLVPN_KEY=""
 # It is designed to be accessed locally by companion applications (e.g. ChatBridge).
 bind_address="127.0.0.1"
 bind_port="9090"
+# Comma-separated list of allowed CORS origins for the relay API.
+allowed_origins="127.0.0.1"
+# Optional TLS server certificate and key paths for the relay API.
+server_crt="/opt/VLX_FrameFlow/certs/server.crt"
+server_key="/opt/VLX_FrameFlow/certs/server.key"
 
-# Server Relay -> Client API target
-# Address of the remote Client API on the far side of the MLVPN tunnel, used by
-# the transparent reverse proxy relay. Leave at defaults unless the Client's
+# Server Relay -> Client API Target (Legacy Single-Client Fallback)
+# Address of the remote Client API on the far side of the MLVPN tunnel, used when
+# etc/peers.yaml is not configured. Leave at defaults unless the Client's
 # MLVPN IP or API port differs from the standard 10.1.10.2:9090.
 relay_client_host="10.1.10.2"
 relay_client_port="9090"

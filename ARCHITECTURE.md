@@ -72,13 +72,13 @@ The reference deployment is a **single VPS** that co-hosts the FrameFlow Server,
 | FrameFlow | Frontend (Svelte) | `8080` | Control panel + telemetry WS `/ws` |
 | FrameFlow | MediaMTX ingest | SRT `8890` · RTMP `1935` · RTMPS `1936` · WebRTC `8889` · API `127.0.0.1:9997` | `cameraman` / `wificam` paths |
 | FrameFlow | gpsd | `1198` | local GPS daemon |
-| ChatBridge | Server (overlays + GPS ingest) | `8000` (test `8001`) | overlays, `POST /api/gps` |
-| ChatBridge | Control API | `127.0.0.1:8760` | management REST + console WS |
+| ChatBridge | Server (overlays + GPS ingest) | `8000` | overlays, `POST /api/gps` |
+| ChatBridge | Control API | `127.0.0.1:8760` | management REST |
 | ChatBridge | Frontend (Svelte) | `8090` | GUI → control API |
 | ChatBridge | Connector | `/tmp/vlx_control.sock` | IPC **writer** → VisionBridge |
-| VisionBridge | Control API | `127.0.0.1:8770` | management REST + console WS |
+| VisionBridge | Control API | `127.0.0.1:8770` | management REST |
 | VisionBridge | Frontend (Svelte) | `8091` | GUI → control API |
-| VisionBridge | Overlay/WS server | `50051` (WebRTC `50000–50050`) | Chromium DOM sync |
+| VisionBridge | Overlay/WS server | `50051` | Chromium DOM sync + `webrtc.html` WHEP player |
 | VisionBridge | Connector | `/tmp/vlx_control.sock` | IPC **listener** ← ChatBridge |
 | VisionBridge | MediaMTX egress | RTMP `1999` · RTMPS `1937` · SRT `8891` | `streamout` restream |
 
@@ -180,9 +180,9 @@ All relays use `InsecureSkipVerify: true` — safe because the MLVPN tunnel is e
 
 ## Module-specific behaviours
 
-- **Cameraman** — strict `net/url` SRT validation; fallback format selection by linear absolute-difference against `CAM_MAX_RESOLUTION`/`CAM_MAX_FPS` (H.264 copy → MJPEG → YUYV); SQLite DSN with `journal_mode(WAL)` + `busy_timeout(5000)` to avoid boot-time lock races.
+- **Cameraman** — strict `net/url` SRT validation; explicit boot auto-resume via `cameraman.InitAndResume()` invoked by `api start`; hardware H.264 encoder probing on Rockchip RK3588 (`h264_rkmpp` / `h264_v4l2m2m`) with configurable `CAM_VIDEO_ENCODER` (`auto`, `h264_rkmpp`, `libx264`) and `CAM_VIDEO_PRESET` (`veryfast` default); fallback format selection by linear absolute-difference against `CAM_MAX_RESOLUTION`/`CAM_MAX_FPS` (H.264 copy → MJPEG → YUYV); SQLite DSN with `journal_mode(WAL)` + `busy_timeout(5000)` to avoid boot-time lock races.
 - **GPS telemetry** — non-blocking `gpsd` socket drain; 5-second POST rate limit; transient-unit cleanup via `systemctl --user reset-failed`.
-- **MediaMTX & bonding** — dynamic `runtime.GOARCH` asset resolution; static systemd service with `mediamtx.settings`; WebRTC/SRT/RTMP + internal API enabled, RTSP/HLS/WebTransport disabled; `wificam` uses an RTMP→SRT `runOnReady` forwarder while `cameraman` uses direct V4L2→SRT `runOnInit`.
+- **MediaMTX & bonding** — dynamic `runtime.GOARCH` asset resolution; read-only `mediamtx.Status()` check; `ExecStopPost` cleanup of `table 100` UDP:8890 policy routing rule on MLVPN stop; static systemd service with `mediamtx.settings`; WebRTC/SRT/RTMP + internal API enabled, RTSP/HLS/WebTransport disabled; `wificam` uses an RTMP→SRT `runOnReady` forwarder while `cameraman` uses direct V4L2→SRT `runOnInit`.
 
 ## Filesystem structure
 

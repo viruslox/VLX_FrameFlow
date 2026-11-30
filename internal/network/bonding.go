@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/viruslox/vlx_frameflow/internal/config"
 	"github.com/viruslox/vlx_frameflow/internal/sysutils"
 )
 
@@ -78,7 +79,9 @@ func GenerateMlvpnService(serviceFile, mlvpnBin, targetUser, configFile, role st
 ExecStartPost=/bin/sleep 2
 ExecStartPost=-/usr/bin/sudo /usr/sbin/ip rule del ipproto udp dport 8890 table 100
 ExecStartPost=/usr/bin/sudo /usr/sbin/ip rule add ipproto udp dport 8890 table 100
-ExecStartPost=-/usr/bin/sudo /usr/sbin/ip route add default dev mlvpn0 table 100`
+ExecStartPost=-/usr/bin/sudo /usr/sbin/ip route add default dev mlvpn0 table 100
+ExecStopPost=-/usr/bin/sudo /usr/sbin/ip rule del ipproto udp dport 8890 table 100
+ExecStopPost=-/usr/bin/sudo /usr/sbin/ip route flush table 100`
 	} else {
 		description = "VLX FrameFlow MLVPN Bonding Server"
 		execStartPost = ""
@@ -129,19 +132,7 @@ func CheckMptcpKernel() (bool, error) {
 }
 
 func GetProfileVar(file, key string) string {
-	content, err := os.ReadFile(file)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(content), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, key+"=") {
-			val := strings.TrimPrefix(line, key+"=")
-			val = strings.Trim(val, "\"")
-			return val
-		}
-	}
-	return ""
+	return config.GetSetting(file, key)
 }
 
 func EnsureProfileVar(file, key, value string) error {

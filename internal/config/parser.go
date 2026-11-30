@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -94,4 +97,69 @@ func Parse(filePath string) (*Config, error) {
 	}
 
 	return &config, nil
+}
+
+// ParseSettingsFile reads a shell-sourced KEY="value" settings file into a map.
+// It supports optional "export " prefixes and strips surrounding single or double quotes.
+func ParseSettingsFile(filePath string) (map[string]string, error) {
+	settings := make(map[string]string)
+	file, err := os.Open(filePath)
+	if err != nil {
+		return settings, err
+	}
+	defer file.Close()
+
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if len(line) == 0 || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) == 2 {
+			key := strings.TrimSpace(parts[0])
+			key = strings.TrimPrefix(key, "export ")
+			key = strings.TrimSpace(key)
+			val := trimQuotes(strings.TrimSpace(parts[1]))
+			settings[key] = val
+		}
+	}
+
+	return settings, scanner.Err()
+}
+
+// LoadSettingsMap loads frameflow.settings from customPath (if non-empty) or from
+// standard search locations ($VLXsuite_DIR/etc/frameflow.settings, bin/frameflow.settings, frameflow.settings).
+func LoadSettingsMap(customPath string) map[string]string {
+	var filepaths []string
+	if customPath != "" {
+		filepaths = []string{customPath}
+	} else {
+		vlxSuiteDir := os.Getenv("VLXsuite_DIR")
+		if vlxSuiteDir == "" {
+			vlxSuiteDir = "/opt/VLX_FrameFlow"
+		}
+		filepaths = []string{
+			filepath.Join(vlxSuiteDir, "etc/frameflow.settings"),
+			"bin/frameflow.settings",
+			"frameflow.settings",
+		}
+	}
+
+	for _, path := range filepaths {
+		if settings, err := ParseSettingsFile(path); err == nil {
+			return settings
+		}
+	}
+	return make(map[string]string)
+}
+
+// GetSetting reads a single variable from a KEY="value" settings file.
+func GetSetting(file, key string) string {
+	settings, err := ParseSettingsFile(file)
+	if err != nil {
+		return ""
+	}
+	return settings[key]
 }

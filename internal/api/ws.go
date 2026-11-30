@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -61,7 +62,7 @@ func NewWSHub(allowedOrigins []string) *WSHub {
 
 	return &WSHub{
 		clients:   make(map[*websocket.Conn]bool),
-		broadcast: make(chan []byte),
+		broadcast: make(chan []byte, 64),
 		upgrader:  upgrader,
 	}
 }
@@ -71,6 +72,7 @@ func (h *WSHub) Run() {
 		message := <-h.broadcast
 		h.mutex.Lock()
 		for client := range h.clients {
+			_ = client.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			err := client.WriteMessage(websocket.TextMessage, message)
 			if err != nil {
 				log.Printf("websocket error: %v", err)
@@ -83,7 +85,10 @@ func (h *WSHub) Run() {
 }
 
 func (h *WSHub) Broadcast(message []byte) {
-	h.broadcast <- message
+	select {
+	case h.broadcast <- message:
+	default:
+	}
 }
 
 func (h *WSHub) HandleWebSocket(c *gin.Context, tm *TicketManager) {
