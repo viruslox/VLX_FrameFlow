@@ -189,7 +189,7 @@ curl -X POST http://127.0.0.1:9090/api/v1/relay/cameraman/start \
 curl http://127.0.0.1:9090/api/v1/relay/mediamtx/status
 ```
 
-> **Port note:** the relay binds `127.0.0.1:9090` (backend API). Port `8080` is the **frontend UI**, *not* the API — targeting `http://127.0.0.1:8080/api/…` returns 404. ChatBridge webhooks must target the relay on `9090` (see [ARCHITECTURE.md → contract #2](ARCHITECTURE.md#2-command-webhook-contract-chatbridge--frameflow)).
+> **Port note:** the relay binds `127.0.0.1:9090` (backend API). Port `8080` is the **frontend UI**, *not* the API — targeting `http://127.0.0.1:8080/api/…` returns 404. ChatBridge webhooks must target the relay on `9090` (see [ARCHITECTURE.md → contract #2](ARCHITECTURE.md#2-command--webhook-contract--chatbridge--frameflow)).
 
 ---
 
