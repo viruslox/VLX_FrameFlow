@@ -1,173 +1,203 @@
-# RK3588 HDMI-RX: full stack enablement (Debian arm64, EDK2 UEFI + GRUB2)
+# RK3588 Full Hardware & HDMI-RX Enablement (Vanilla Debian `arm64`, EDK2 UEFI + GRUB2)
 
-Target: any RK3588/RK3588S board with mainline dts `hdmi_receiver@fdee0000`
-present and `status = "okay"` — specifically the **Orange Pi 5 Plus** and
-**Radxa Rock 5T**. Verified on kernel 7.2 (vanilla Debian `arm64`
-`linux-source-<KVER_MAJOR>`); procedure is version-generic.
+Target: any RK3588/RK3588S board with mainline DTS support — verified end-to-end
+on both **Radxa ROCK 5T** (`rk3588-rock-5t.dtb`) and **Xunlong Orange Pi 5 Plus**
+(`rk3588-orangepi-5-plus.dtb`) running vanilla Debian `forky/sid` (`testing` +
+`experimental`), kernel **`7.4~rc4-1~exp1`**, Mesa `26.2.7`.
 
-## Reference Boot Stack (Recommended)
+> **Why a clean `.deb` kernel rebuild instead of out-of-tree modules?**
+> On mainline Linux 7.4, the RK3588 Device Trees (`rk3588-rock-5t.dtb` and
+> `rk3588-orangepi-5-plus.dtb`) already wire HDMI-IN (`hdmi_receiver@fdee0000`
+> with 160 MiB CMA), the 3-core NPU (`npu@fdab0000/fdac0000/fdad0000`), HDMI-CEC,
+> and onboard audio codecs (`es8316` / `es8388`). The **only** reason these
+> peripherals stay inactive on stock Debian `arm64` is a small set of disabled
+> `.config` options.
+>
+> Building a proper Debian `.deb` package (`bindeb-pkg`) from Debian's own
+> `linux-source-*` — entirely as an unprivileged user — avoids fragile out-of-tree
+> `vermagic` hacks, avoids kernel taint, enables built-in options like HDMI-CEC
+> and DisplayPort (`=y`) that cannot be built out-of-tree, keeps stock Debian
+> kernels intact in GRUB as fallback, and produces a **single reusable `.deb`**
+> that works across both the Rock 5T and Orange Pi 5 Plus.
+
+---
+
+## 1. Reference Boot Stack (Recommended)
 
 For a clean, standard, bloatware-free system on RK3588 SBCs, use the standard
-UEFI + vanilla Debian `arm64` boot flow rather than vendor-specific OS images:
+UEFI + vanilla Debian `arm64` boot flow rather than vendor OS images:
 
 1. **UEFI Firmware ([edk2-porting/edk2-rk3588](https://github.com/edk2-porting/edk2-rk3588)):**
    - **Orange Pi 5 Plus:** flash `orangepi-5-plus_UEFI_Release_*.img` to SPI NOR (or SD/eMMC).
-   - **Radxa Rock 5T:** `edk2-rk3588` does not publish a separate `rock-5t` image; use **`rock-5b-plus` (`rock-5bplus_UEFI_Release_*.img`)**, which is hardware-compatible for UEFI bootstrap on the Rock 5T, and load the mainline `rk3588-rock-5t.dtb` device tree via GRUB2 (Step 6) so the Linux kernel gets the exact Rock 5T hardware description.
+   - **Radxa ROCK 5T:** `edk2-rk3588` does not publish a separate `rock-5t` image; use **`rock-5b-plus` (`rock-5bplus_UEFI_Release_*.img`)** for UEFI bootstrap, and load the mainline `rk3588-rock-5t.dtb` via GRUB2 (Section 5) so Linux gets the exact Rock 5T hardware description.
    - In the EDK2 menu (`Escape` at boot → `Device Manager` → `Rockchip Platform Configuration` → `ACPI / Device Tree`), set configuration mode to **Device Tree** so GRUB2 can pass the mainline kernel DTB.
-2. **OS & Bootloader:** Install **vanilla Debian `arm64`** (standard official Debian `netinst` ISO) using standard **GRUB2 (`grub-efi-arm64`)**.
+2. **OS & Bootloader:** Install **vanilla Debian `arm64`** (standard official Debian `netinst` ISO) with **GRUB2 (`grub-efi-arm64`)** and `u-boot-efi-dtb` (or the postinst hook in Section 5).
 
 ---
 
-Placeholders: `<KVER>` = `uname -r`, `<KVER_MAJOR>` = source package major
-(e.g. `7.2`), `<BOARD_DTS>` = board dts basename, `<ESP_UUID>` = `/boot/efi`
-ESP FAT partition UUID.
+## 2. Missing `.config` Options in Stock Debian `arm64` (Verified on 7.4~rc4)
+
+Auditing `/boot/config-7.4-arm64` against the live Device Trees of both boards
+identified **8 mainline RK3588 options** left disabled in stock Debian:
+
+| Kconfig symbol | Value | Hardware enabled | Verified on |
+|---|---|---|---|
+| `CONFIG_VIDEO_SYNOPSYS_HDMIRX` | `=m` | **HDMI-IN (RX)** (`snps_hdmirx`, up to 4K@60, + `/dev/cec2`) | Rock 5T, Orange Pi 5 Plus |
+| `CONFIG_DRM_ACCEL_ROCKET` | `=m` | **NPU RK3588** (3 cores, 6 TOPS, `/dev/accel/accel0`) | Rock 5T, Orange Pi 5 Plus |
+| `CONFIG_DRM_DW_HDMI_QP_CEC` | `=y` | **HDMI-CEC** on HDMI0 & HDMI1 (`/dev/cec0`, `/dev/cec1`) | Rock 5T, Orange Pi 5 Plus |
+| `CONFIG_SND_SOC_ES8328_I2C` | `=m` | **ES8388 analog audio** (playback + capture, fixes `asoc-simple-card` deferred probe) | Orange Pi 5 Plus *(Rock 5T uses `es8316`, already enabled)* |
+| `CONFIG_ROCKCHIP_DW_DP` | `=y` | **DisplayPort / USB-C DP Alt-Mode** (`dw_dp`) | Compiled in `drm` |
+| `CONFIG_ROCKCHIP_DW_MIPI_DSI2` | `=y` | **MIPI DSI2** (`dw_mipi_dsi2`) | Compiled in `drm` |
+| `CONFIG_PHY_ROCKCHIP_SAMSUNG_DCPHY` | `=m` | **Samsung MIPI D-PHY / C-PHY** | Compiled |
+| `CONFIG_VIDEO_ROCKCHIP_CIF` | `=m` | **MIPI CSI / VICAP** camera interface | Compiled |
+| `CONFIG_CAN_ROCKCHIP_CANFD` | `=m` | **CAN-FD** controllers | Compiled |
+
+*(Already enabled out-of-the-box in stock Debian 7.4 `arm64`: Mali-G610 `panthor`, VOP2 + 2× HDMI 2.1 `dw_hdmi_qp`, `rkvdec` HEVC/H.264 decode, `hantro-vpu` H.264/MPEG-2/VP8/AV1 decode + `vepu121` JPEG encode, `rockchip-rga` RGA3+RGA2, 2× RTL8125B 2.5GbE `r8169`, RTL8852BE Wi-Fi 6 `rtw89` + BT `btusb`, `fusb302` USB-C PD, eMMC HS400+CQE, SPI NOR, PCIe Gen3, KVM VHE, ES8316 audio.)*
+
+---
+
+## 3. Native Kernel Build & `.deb` Packaging (As Unprivileged User)
+
+All compilation and `.deb` packaging runs **entirely as a normal user** (native
+8-core build on RK3588 takes ~50–60 minutes the first time, ~2–3 minutes for
+incremental rebuilds, ~65 °C with PWM fan). Only prerequisite installation and
+final package installation require `root`.
+
+### 3.1 Build prerequisites (run once as `root`)
+
+```bash
+apt install build-essential bc bison flex libssl-dev dpkg-dev debhelper fakeroot rsync kmod xz-utils zstd
+```
+
+### 3.2 Download and extract Debian kernel source (as normal user)
+
+Set `<KVER>` to the running Debian kernel (e.g. `7.4-arm64`) and `<KVER_MAJOR>`
+to its major.minor (e.g. `7.4`):
 
 ```bash
 KVER=$(uname -r)
-KVER_MAJOR=$(echo "$KVER" | cut -d. -f1,2)
-BOARD_DTS=rk3588-orangepi-5-plus
-#BOARD_DTS=rk3588-rock-5t
-ESP_UUID=$(findmnt -n -o UUID /boot/efi)
+KVER_MAJOR=$(echo "$KVER" | cut -d. -f1,2 | cut -d- -f1)
+
+mkdir -p ~/rk3588-kernel-build && cd ~/rk3588-kernel-build
+apt-get download "linux-source-${KVER_MAJOR}"
+dpkg-deb -x linux-source-${KVER_MAJOR}_*.deb pkg_extract
+tar -xf pkg_extract/usr/src/linux-source-${KVER_MAJOR}.tar.xz
+cd "linux-source-${KVER_MAJOR}"
 ```
----
 
-## 1. Discover all HDMI-RX-related symbols (video + audio + CEC)
+### 3.3 Configure `.config` (as normal user)
 
-Don't hardcode a symbol list — grep the running config for every match,
-so this stays valid across kernel versions:
+Start from Debian's exact `/boot/config-$KVER`, clear Debian signing key paths,
+disable DWARF/BTF debug info (avoids a 10+ GB `-dbg` package and `libelf-dev`
+requirement), set a distinct `LOCALVERSION` so stock Debian kernels remain in
+GRUB as fallback, and enable all RK3588 options:
 
 ```bash
-grep -iE "hdmirx|snps.*hdmi.*rx" /boot/config-$KVER
+cp "/boot/config-${KVER}" .config
+
+./scripts/config \
+  --set-str CONFIG_LOCALVERSION "-rk3588-full" \
+  --set-str CONFIG_SYSTEM_TRUSTED_KEYS "" \
+  --set-str CONFIG_SYSTEM_REVOCATION_KEYS "" \
+  --disable CONFIG_DEBUG_INFO \
+  --enable  CONFIG_DEBUG_INFO_NONE \
+  --disable CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+  --disable CONFIG_DEBUG_INFO_BTF \
+  --disable CONFIG_DEBUG_INFO_BTF_MODULES \
+  --module  CONFIG_VIDEO_SYNOPSYS_HDMIRX \
+  --module  CONFIG_DRM_ACCEL_ROCKET \
+  --enable  CONFIG_DRM_DW_HDMI_QP_CEC \
+  --module  CONFIG_SND_SOC_ES8328_I2C \
+  --enable  CONFIG_ROCKCHIP_DW_DP \
+  --enable  CONFIG_ROCKCHIP_DW_MIPI_DSI2 \
+  --module  CONFIG_PHY_ROCKCHIP_SAMSUNG_DCPHY \
+  --module  CONFIG_VIDEO_ROCKCHIP_CIF \
+  --module  CONFIG_CAN_ROCKCHIP_CANFD
+
+make olddefconfig
+
+# Verify all target options stayed enabled:
+grep -E '^(CONFIG_LOCALVERSION|CONFIG_VIDEO_SYNOPSYS_HDMIRX|CONFIG_DRM_ACCEL_ROCKET|CONFIG_DRM_DW_HDMI_QP_CEC|CONFIG_SND_SOC_ES8328_I2C|CONFIG_ROCKCHIP_DW_DP|CONFIG_ROCKCHIP_DW_MIPI_DSI2|CONFIG_PHY_ROCKCHIP_SAMSUNG_DCPHY|CONFIG_VIDEO_ROCKCHIP_CIF|CONFIG_CAN_ROCKCHIP_CANFD|CONFIG_DEBUG_INFO_NONE)' .config
 ```
 
-Typical hits: `CONFIG_VIDEO_SYNOPSYS_HDMIRX`, `CONFIG_VIDEO_SYNOPSYS_HDMIRX_CEC`,
-plus any `SND_SOC_*HDMIRX*` / `SND_SOC_ROCKCHIP*HDMIRX*` ALSA audio-capture
-entry if present in that kernel's Kconfig tree (audio capture support for
-this IP landed after the initial video driver — check for it explicitly,
-don't assume absence).
-
-Also check unconditionally for ALSA audio nodes even if not yet in
-`/boot/config` (new Kconfig symbol not yet applied):
-```bash
-grep -riE "hdmirx" drivers/sound/ sound/soc/rockchip/ 2>/dev/null
-```
-(run from kernel source tree, see step 2)
-
----
-
-## 2. Kernel source
-
-`linux-headers-*` ships no `.c` — full source required:
-
-```bash
-apt install linux-source-$KVER_MAJOR linux-config-$KVER_MAJOR linux-headers-$KVER
-cd /usr/src && tar xf linux-source-$KVER_MAJOR.tar.* && cd linux-source-$KVER_MAJOR
-```
-
----
-
-## 3. Config: enable every matched symbol as module
-
-> **Note:** In `Kconfig` files, symbols are declared as `config FOO` (without the
-> `CONFIG_` prefix), and in `.config` disabled symbols appear as
-> `# CONFIG_FOO is not set` (so a plain `grep -q CONFIG_FOO .config` would
-> falsely succeed even when disabled). Use `scripts/config --module` directly:
+### 3.4 Build `.deb` packages (as normal user)
 
 ```bash
-cp /boot/config-$KVER .config
-
-# Match symbols from both .config and Kconfig files (stripping any CONFIG_ prefix)
-for sym in $( {
-  grep -hoE "CONFIG_[A-Z0-9_]*HDMI[A-Z0-9_]*RX[A-Z0-9_]*" .config 2>/dev/null | sed 's/^CONFIG_//'
-   awk '/^config [A-Z0-9_]*HDMI[A-Z0-9_]*RX[A-Z0-9_]*/ {print $2}' \
-    drivers/media/platform/synopsys/hdmirx/Kconfig \
-    sound/soc/rockchip/Kconfig 2>/dev/null
-} | sort -u ); do
-  scripts/config --module "$sym"
-done
-
-# Ensure CEC + HDMI audio codec + V4L2 DV timings dependencies are enabled:
-scripts/config --module CONFIG_VIDEO_SYNOPSYS_HDMIRX
-scripts/config --module CONFIG_VIDEO_SYNOPSYS_HDMIRX_CEC
-scripts/config --module CONFIG_SND_SOC_HDMI_CODEC
-
-make ARCH=arm64 KERNELRELEASE=$KVER olddefconfig
-make ARCH=arm64 KERNELRELEASE=$KVER modules_prepare
+# DPKG_FLAGS=-d skips dpkg-checkbuilddeps for optional libelf-dev (not needed with CONFIG_DEBUG_INFO_NONE=y)
+make -j$(nproc) bindeb-pkg KDEB_PKGVERSION="7.4~rc4-1~rk3588.2" DPKG_FLAGS=-d
 ```
+
+This produces ready-to-install packages in `~/rk3588-kernel-build/`:
+- `linux-image-7.4.0-rc4-rk3588-full_<ver>_arm64.deb` (~85 MB, includes all modules **and** both `rk3588-rock-5t.dtb` and `rk3588-orangepi-5-plus.dtb`)
+- `linux-headers-7.4.0-rc4-rk3588-full_<ver>_arm64.deb` (~9 MB)
+- `linux-libc-dev_<ver>_arm64.deb` — **do not install** (keep Debian's stock `linux-libc-dev`).
 
 ---
 
-## 4. Build — vermagic fix (mandatory)
+## 4. Installation (Direct `dpkg` or Local APT Repository)
 
-Debian's `uname -r` (e.g. `$KVER`) never matches the source tree's own
-default `kernel.release` (patch level/ABI tag truncated in package name).
-Skipping this step produces `Exec format error` at `modprobe`.
+### Option A: Direct installation (as `root`)
 
 ```bash
-echo "$KVER" > include/config/kernel.release
-sed -i "s/#define UTS_RELEASE.*/#define UTS_RELEASE \"$KVER\"/" include/generated/utsrelease.h
-cp /usr/src/linux-headers-$KVER/Module.symvers .
-
-make ARCH=arm64 KERNELRELEASE=$KVER M=drivers/media/platform/synopsys/hdmirx modules
-modinfo drivers/media/platform/synopsys/hdmirx/synopsys-hdmirx.ko | grep vermagic
-# must read exactly: $KVER SMP preempt mod_unload aarch64
-
-# if an audio module was enabled, build it too, same pattern:
-make ARCH=arm64 KERNELRELEASE=$KVER M=sound/soc/rockchip modules   # path may vary by kernel version
-
-make ARCH=arm64 KERNELRELEASE=$KVER M=drivers/media/platform/synopsys/hdmirx modules_install
-depmod -a $KVER
-modprobe synopsys_hdmirx
+dpkg -i \
+  linux-image-7.4.0-rc4-rk3588-full_*_arm64.deb \
+  linux-headers-7.4.0-rc4-rk3588-full_*_arm64.deb
 ```
 
-Out-of-tree, unsigned → kernel taint (harmless). Does not survive
-`linux-image-*` ABI upgrades; for persistence across kernel upgrades, fold the
-symbols into `debian/config/` and rebuild the kernel package or wrap Steps 3–4
-into a DKMS module.
+### Option B: Manage via `local-apt-repository` (recommended across multiple boards, as `root`)
+
+If you use Debian's `local-apt-repository` package (`/etc/apt/sources.list.d/local-apt-repository.sources` pointing to `/srv/local-apt-repository` / `/var/lib/local-apt-repository/`):
+
+```bash
+# Install once if not present:
+apt install local-apt-repository
+
+# Drop only linux-image and linux-headers .deb files into the local repo:
+cp linux-image-7.4.0-rc4-rk3588-full_*_arm64.deb \
+   linux-headers-7.4.0-rc4-rk3588-full_*_arm64.deb \
+   /srv/local-apt-repository/
+
+# Refresh and install via standard APT:
+apt update
+apt install linux-image-7.4.0-rc4-rk3588-full linux-headers-7.4.0-rc4-rk3588-full
+```
+
+### Non-root GPU & NPU permissions (as `root`)
+
+Both `/dev/dri/renderD128` (Mali-G610 `panthor`) and `/dev/accel/accel0` (NPU
+`rocket`) are owned by `root:render`. Add your regular user to the `render`
+group (example for `frameflow`):
+
+```bash
+usermod -aG render frameflow
+```
+
+*(Takes effect on next login/reboot.)*
 
 ---
 
-## 5. Device tree
+## 5. Device Tree & Boot Chain
 
-Mainline dts for supported RK3588 boards already ships the node
-correctly wired (`status = "okay"`, `hpd-gpios` set) — no patching
-needed on most boards (exceptions exist, e.g. missing `hpd-gpios` on
-some vendor boards; check first).
-
-```bash
-dtc -I dtb -O dts /usr/lib/linux-image-$KVER/rockchip/$BOARD_DTS.dtb 2>/dev/null | grep -A15 hdmi_receiver
-```
-
-Verify what's actually loaded at boot, not what's on disk:
+Verify that the running kernel loaded the **mainline OS DTB** (not EDK2's
+built-in DTB):
 
 ```bash
 tr -d '\0' < /proc/device-tree/model; echo
 find /sys/firmware/devicetree/base -iname "*hdmi_receiver*"
 ```
 
-Empty result (or wrong board model, e.g. `Rock 5B+` when booting a `Rock 5T`
-via `rock-5bplus_UEFI`) → the UEFI built-in DTB is being used instead of the
-OS mainline DTB; go to step 6.
-
----
-
-## 6. Boot chain
-
-The method to load the right device tree depends on your bootloader environment.
+If empty or showing the wrong board model (e.g. `ROCK 5 Model B Plus` on a
+Rock 5T), configure GRUB2 to load the mainline `.dtb` explicitly.
 
 ### Case A (Recommended): EDK2 UEFI + GRUB2 on Vanilla Debian `arm64`
 
-`GRUB_DEVICETREE` in `/etc/default/grub` is a no-op on Debian's
-`grub-efi-arm64` — no default `/etc/grub.d/` script implements it.
+`GRUB_DEVICETREE` in `/etc/default/grub` is a no-op on stock Debian
+`grub-efi-arm64` unless wired by a `/etc/grub.d/` script.
 
-First, stage the mainline `.dtb` onto the EFI System Partition (`/boot/efi`)
-and install an `/etc/kernel/postinst.d/` hook so kernel updates automatically
-keep `/boot/efi/dtb/rockchip/$BOARD_DTS.dtb` in sync:
+1. Keep `/boot/efi/dtb/rockchip/*.dtb` synced on every kernel install (either
+   via Debian's `u-boot-efi-dtb` package or with this postinst hook, as `root`):
 
 ```bash
-mkdir -p /boot/efi/dtb/rockchip
-cp /usr/lib/linux-image-$KVER/rockchip/$BOARD_DTS.dtb /boot/efi/dtb/rockchip/
-
 cat > /etc/kernel/postinst.d/zz-sync-rk3588-dtb << 'EOF'
 #!/bin/sh
 set -e
@@ -180,9 +210,12 @@ EOF
 chmod +x /etc/kernel/postinst.d/zz-sync-rk3588-dtb
 ```
 
-Next, add an explicit GRUB loader snippet `/etc/grub.d/09_devicetree`:
+2. Add `/etc/grub.d/09_devicetree` (as `root`, setting `BOARD_DTS` to
+   `rk3588-rock-5t` or `rk3588-orangepi-5-plus`):
 
 ```bash
+BOARD_DTS=rk3588-rock-5t
+#BOARD_DTS=rk3588-orangepi-5-plus
 ESP_UUID=$(findmnt -n -o UUID /boot/efi)
 
 cat > /etc/grub.d/09_devicetree << EOF
@@ -193,57 +226,83 @@ devicetree (\$dtbroot)/dtb/rockchip/$BOARD_DTS.dtb
 EOF
 chmod +x /etc/grub.d/09_devicetree
 update-grub
-grep -A3 devicetree /boot/grub/grub.cfg   # confirm syntax + resolved path
+grep -A3 devicetree /boot/grub/grub.cfg
 reboot
 ```
 
-Notes for GRUB2:
-- Path in `devicetree` resolves against the **ESP** (`/boot/efi`), because
-  GRUB's default `$root` is the `/boot` partition holding `vmlinuz`.
-- `exec tail -n +3 \$0` outputs the remainder of the script verbatim into
-  `grub.cfg` — keep `\$0` and `\$dtbroot` escaped when generating the file.
-- For **Radxa Rock 5T** running `rock-5bplus_UEFI`, setting
-  `BOARD_DTS=rk3588-rock-5t` here ensures Linux boots with the exact
-  `rk3588-rock-5t.dtb` device tree (including its `hdmi_receiver@fdee0000` node).
-
 ### Case B: U-Boot with `extlinux` (`/boot/extlinux/extlinux.conf`)
 
-If using a U-Boot environment that reads `/boot/extlinux/extlinux.conf` instead
-of UEFI + GRUB2, ensure the active boot entry points to the mainline `.dtb`:
-
-```bash
-cat /boot/extlinux/extlinux.conf
-```
-
-Ensure your default boot label contains `fdt` (or `fdtdir`) pointing to the
-installed kernel's device tree:
-```text
-    # Either pointing to the directory:
-    fdtdir /usr/lib/linux-image-<KVER>/
-
-    # ...or explicitly to the board DTB file:
-    fdt /usr/lib/linux-image-<KVER>/rockchip/rk3588-rock-5t.dtb
-```
+Ensure your boot entry includes `fdtdir /usr/lib/linux-image-<KVER>/` or
+`fdt /usr/lib/linux-image-<KVER>/rockchip/<BOARD_DTS>.dtb`.
 
 ---
 
-## 7. Verification
+## 6. Verification & HDMI-IN Usage
+
+### 6.1 Verify all newly enabled subsystems
 
 ```bash
-lsmod | grep -iE "hdmirx|hdmi_codec"
-dmesg | grep -i hdmirx
+uname -a
+# Expected: 7.4.0-rc4-rk3588-full
+
+# 1. HDMI-IN (snps_hdmirx) & VPU/RGA V4L2 devices
 v4l2-ctl --list-devices
-v4l2-ctl -d /dev/videoN --all      # expect: Video input : 0 (HDMI IN: ok)
-arecord -l | grep -i hdmirx        # verify ALSA audio capture device (not aplay -l!)
+dmesg | grep -iE 'hdmirx|rocket|cec'
+
+# 2. NPU (3 cores)
+ls -la /dev/accel/accel0
+
+# 3. HDMI-CEC (HDMI0 OUT, HDMI1 OUT, HDMI IN)
+ls -la /dev/cec*
+
+# 4. Audio (HDMI0, HDMI1 + ES8316 on Rock 5T / ES8388 Analog on Orange Pi 5 Plus)
+aplay -l
+arecord -l
+
+# 5. GPU render access as regular user (after usermod -aG render)
+eglinfo -B | head -n 20
+```
+
+### 6.2 HDMI-IN (`snps_hdmirx`) verified capabilities & EDID setup
+
+- **Device node:** `/dev/video*` numbering shifts across reboots — always
+  resolve dynamically by platform bus (`platform:fdee0000.hdmi_receiver`) or
+  `/dev/v4l/by-path/`.
+- **Supported resolutions:** `640×480` up to **`4096×2160` (4K DCI) @ 60 Hz**
+  (pixel clock **20–600 MHz**, HDMI 2.0, progressive & interlaced, 25 standard
+  CTA-861 DV timings including `720p`, `1080i/p`, `3840×2160p@60`, `4096×2160p@60`).
+- **Supported pixel formats** (auto-selected from incoming HDMI colorspace):
+  - `BGR3` (24-bit BGR, for RGB input)
+  - `NV12` (YUV 4:2:0)
+  - `NV16` (YUV 4:2:2)
+  - `NV24` (YUV 4:4:4)
+
+To load a standard HDMI 2.0 4K60 EDID and lock onto an active HDMI source:
+
+```bash
+DEV=$(v4l2-ctl --list-devices | awk '/snps_hdmirx/{getline; gsub(/^[ \t]+/,""); print}')
+
+# Advertise 4K60 EDID to the HDMI source
+v4l2-ctl -d "$DEV" --set-edid=type=hdmi-4k-600mhz
+
+# Once a source is connected, query and apply detected DV timings
+v4l2-ctl -d "$DEV" --query-dv-timings
+v4l2-ctl -d "$DEV" --set-dv-bt-timings query
+v4l2-ctl -d "$DEV" --all
 ```
 
 ---
 
-## Board-specific caveats (verify per-board before reuse)
+## 7. Board-Specific Notes
 
-- Boot chain (UEFI/GRUB vs plain U-Boot extlinux) is **not** uniform
-  across RK3588 boards — steps 5–6 must be re-verified per board.
-- Some boards need dts edits (`hpd-gpios`) not covered here.
-- 4K@60 EDID negotiation issues are a known upstream driver limitation
-  on some boards/sources — check `v4l2-ctl --query-dv-timings` and
-  `--show-edid` if resolution negotiation fails after the above.
+- **Radxa ROCK 5T (`KidoSaori`):**
+  - Uses `edk2-rk3588` `rock-5bplus` UEFI + `rk3588-rock-5t.dtb`.
+  - Analog audio codec is **ES8316** (`CONFIG_SND_SOC_ES8316`, already in stock Debian).
+  - `i2c@feac0000/usb-typec@22` (`fusb302`) has `status = "fail"` in upstream DTS (board is powered via 12V DC barrel jack).
+  - If using RTL8852BE Wi-Fi 6 in AP mode, `/etc/modprobe.d/rtw89.conf` (`disable_aspm_l1=y`, `disable_aspm_l1ss=y`, `disable_clkreq=y`, `disable_ps_mode=y`) ensures rock-solid stability.
+  - Note: `iommu=soft` on the kernel cmdline is ignored on `arm64` (`arm-smmu-v3` and `swiotlb` are already active) and can be removed from `/etc/default/grub`.
+- **Orange Pi 5 Plus (`HibariOzora`):**
+  - Uses `edk2-rk3588` `orangepi-5-plus` UEFI + `rk3588-orangepi-5-plus.dtb`.
+  - Analog audio codec is **ES8388** (`everest,es8388`, `7-0011`), enabled by `CONFIG_SND_SOC_ES8328_I2C=m` → `card 2: Analog` (playback + capture).
+  - USB-C PD (`fusb302` at `6-0022`) works out of the box (`/sys/class/typec/port0`).
+  - M.2 NVMe slot supports **PCIe Gen3 ×4** (vs 2× PCIe Gen3 ×2 on Rock 5T).
