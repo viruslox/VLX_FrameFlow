@@ -2,12 +2,11 @@ package gps
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -211,16 +210,147 @@ func TestStatusGPSD(t *testing.T) {
 	}
 }
 
+func TestBuildOsmAndURL(t *testing.T) {
+	lat, lon, alt, speed, track, epx := 45.4642, 9.1900, 120.5, 12.3, 84.2, 5.2
+	cfg := SenderConfig{
+		TargetURL: "http://10.1.10.1:8010/api/v1/ingest/osmand",
+		DeviceID:  "backpack-01",
+	}
+	report := TPVReport{
+		Class:  "TPV",
+		Mode:   3,
+		Time:   "2026-12-10T12:00:00Z",
+		Lat:    &lat,
+		Lon:    &lon,
+		AltMSL: &alt,
+		Speed:  &speed,
+		Track:  &track,
+		Epx:    &epx,
+	}
+
+	built, err := BuildOsmAndURL(cfg, report, time.Unix(1700000000, 0).UTC())
+	if err != nil {
+		t.Fatalf("BuildOsmAndURL failed: %v", err)
+	}
+	u, err := url.Parse(built)
+	if err != nil {
+		t.Fatalf("parse built URL: %v", err)
+	}
+	q := u.Query()
+	if q.Get("id") != "backpack-01" || q.Get("lat") != "45.464200" || q.Get("lon") != "9.190000" {
+		t.Errorf("unexpected core coords/id: %s", u.RawQuery)
+	}
+	if q.Get("altitude") != "120.50" || q.Get("speed") != "12.300" || q.Get("speed_unit") != "ms" {
+		t.Errorf("unexpected alt/speed: %s", u.RawQuery)
+	}
+	if q.Get("bearing") != "84.20" || q.Get("accuracy") != "5.20" || q.Get("timestamp") != "2026-12-10T12:00:00Z" {
+		t.Errorf("unexpected bearing/accuracy/timestamp: %s", u.RawQuery)
+	}
+
+	// Fallback to Alt when AltMSL is absent, and prefer Eph / max(Epx, Epy)
+	epy := 8.4
+	eph := 3.1
+	report.AltMSL = nil
+	report.Alt = &alt
+	report.Epy = &epy
+	if built2, err := BuildOsmAndURL(cfg, report, time.Now().UTC()); err != nil {
+		t.Fatalf("Alt/Epy fallback failed: %v", err)
+	} else if u2, _ := url.Parse(built2); u2.Query().Get("altitude") != "120.50" || u2.Query().Get("accuracy") != "8.40" {
+		t.Errorf("expected Alt 120.50 & accuracy max(epx,epy)=8.40, got alt=%q acc=%q", u2.Query().Get("altitude"), u2.Query().Get("accuracy"))
+	}
+
+	report.Eph = &eph
+	report.Time = ""
+	fallbackNow := time.Date(2026, 12, 10, 13, 0, 0, 0, time.UTC)
+	if built3, err := BuildOsmAndURL(cfg, report, fallbackNow); err != nil {
+		t.Fatalf("Eph override failed: %v", err)
+	} else if u3, _ := url.Parse(built3); u3.Query().Get("accuracy") != "3.10" || u3.Query().Get("timestamp") != "2026-12-10T13:00:00Z" {
+		t.Errorf("expected Eph 3.10 & fallback timestamp, got acc=%q ts=%q", u3.Query().Get("accuracy"), u3.Query().Get("timestamp"))
+	}
+
+	// Reject out-of-range WGS84 coordinates
+	badLat := 95.0
+	badReport := report
+	badReport.Lat = &badLat
+	if _, err := BuildOsmAndURL(cfg, badReport, fallbackNow); err == nil {
+		t.Errorf("expected error for lat > 90")
+	}
+
+	badLon := -181.0
+	badReport = report
+	badReport.Lon = &badLon
+	if _, err := BuildOsmAndURL(cfg, badReport, fallbackNow); err == nil {
+		t.Errorf("expected error for lon < -180")
+	}
+
+	// Reject invalid URLs (missing host or non-http scheme)
+	badCfg := cfg
+	badCfg.TargetURL = "http://"
+	if _, err := BuildOsmAndURL(badCfg, report, fallbackNow); err == nil {
+		t.Errorf("expected error for URL without host")
+	}
+	badCfg.TargetURL = "ftp://10.1.10.1:8010/api/v1/ingest/osmand"
+	if _, err := BuildOsmAndURL(badCfg, report, fallbackNow); err == nil {
+		t.Errorf("expected error for non-http scheme")
+	}
+
+	report.Lat = nil
+	if _, err := BuildOsmAndURL(cfg, report, time.Now().UTC()); err == nil {
+		t.Errorf("expected error when lat is nil")
+	}
+}
+
+func TestDefaultSenderConfigAndSlug(t *testing.T) {
+	t.Setenv("GPS_DEVICE_ID", "unit-02")
+	t.Setenv("GPS_TOKEN", "  tok_secret_xyz  ")
+	t.Setenv("GPS_INTERVAL_SEC", "10")
+
+	cfg := DefaultSenderConfig("1198", " http://10.1.10.1:8010/api/v1/ingest/osmand ")
+	if cfg.DeviceID != "unit-02" {
+		t.Errorf("expected DeviceID unit-02, got %q", cfg.DeviceID)
+	}
+	if cfg.Token != "tok_secret_xyz" {
+		t.Errorf("expected trimmed token, got %q", cfg.Token)
+	}
+	if cfg.Interval != 10*time.Second {
+		t.Errorf("expected 10s interval, got %s", cfg.Interval)
+	}
+	if cfg.TargetURL != "http://10.1.10.1:8010/api/v1/ingest/osmand" {
+		t.Errorf("expected trimmed TargetURL, got %q", cfg.TargetURL)
+	}
+
+	t.Setenv("GPS_INTERVAL_SEC", "-3")
+	cfgDefault := DefaultSenderConfig("1198", "http://10.1.10.1:8010/api/v1/ingest/osmand")
+	if cfgDefault.Interval != 5*time.Second {
+		t.Errorf("expected fallback 5s interval for invalid GPS_INTERVAL_SEC, got %s", cfgDefault.Interval)
+	}
+
+	if got := sanitizeDeviceSlug("  OrangePi_5+Plus! "); got != "orangepi-5-plus" {
+		t.Errorf("unexpected sanitized slug: %q", got)
+	}
+}
+
 func TestRunSender(t *testing.T) {
-	// Start Mock API Server
-	var receivedPayload Payload
+	// Start Mock VLX_PathFlow OsmAnd Ingest Server
+	var receivedQuery url.Values
+	var receivedToken string
+	var receivedMethod string
 	reqDone := make(chan struct{})
 
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &receivedPayload)
+		receivedMethod = r.Method
+		receivedQuery = r.URL.Query()
+		receivedToken = r.Header.Get("X-PathFlow-Token")
 		w.WriteHeader(http.StatusOK)
-		close(reqDone)
+		_, _ = w.Write([]byte("ok"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-reqDone:
+		default:
+			close(reqDone)
+		}
 	}))
 	defer apiServer.Close()
 
@@ -242,35 +372,53 @@ func TestRunSender(t *testing.T) {
 
 		// Read the ?WATCH command
 		buf := make([]byte, 1024)
-		conn.Read(buf)
+		_, _ = conn.Read(buf)
 
-		// Send dummy TPV json
-		dummyTPV := `{"class":"TPV","lat":37.7749,"lon":-122.4194,"altMSL":10.5,"epx":1.2,"speed":5.5}
+		// First send a mode=1 (no fix) TPV that MUST be skipped, then a valid 3D fix
+		noFixTPV := `{"class":"TPV","mode":1}
 `
-		conn.Write([]byte(dummyTPV))
+		validTPV := `{"class":"TPV","mode":3,"time":"2026-12-10T12:00:00Z","lat":37.7749,"lon":-122.4194,"altMSL":10.5,"epx":1.2,"speed":5.5,"track":182.4}
+`
+		_, _ = conn.Write([]byte(noFixTPV))
+		_, _ = conn.Write([]byte(validTPV))
 	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Run sender in a goroutine
 	done := make(chan error)
 	go func() {
-		err := RunSender(ctx, port, apiServer.URL)
+		err := RunSenderWithConfig(ctx, SenderConfig{
+			GPSPort:   port,
+			TargetURL: apiServer.URL + "/api/v1/ingest/osmand",
+			DeviceID:  "backpack-01",
+			Token:     "tok_test_123",
+			Interval:  5 * time.Second,
+		})
 		done <- err
 	}()
 
-	// Wait for the HTTP request to hit the API server
 	select {
 	case <-reqDone:
-		// Success
 	case <-time.After(2 * time.Second):
-		t.Fatal("Timeout waiting for HTTP POST request")
+		t.Fatal("Timeout waiting for OsmAnd HTTP POST request")
 	}
 
-	cancel() // stop the sender
+	cancel()
 	<-done
 
-	if receivedPayload.Lat != 37.7749 || receivedPayload.Lon != -122.4194 {
-		t.Errorf("payload not received correctly, got: %+v", receivedPayload)
+	if receivedMethod != http.MethodPost {
+		t.Errorf("expected POST method, got %q", receivedMethod)
+	}
+	if receivedToken != "tok_test_123" {
+		t.Errorf("expected X-PathFlow-Token tok_test_123, got %q", receivedToken)
+	}
+	if receivedQuery.Get("id") != "backpack-01" || receivedQuery.Get("lat") != "37.774900" || receivedQuery.Get("lon") != "-122.419400" {
+		t.Errorf("unexpected OsmAnd query params: %v", receivedQuery)
+	}
+	if receivedQuery.Get("speed") != "5.500" || receivedQuery.Get("speed_unit") != "ms" || receivedQuery.Get("bearing") != "182.40" {
+		t.Errorf("unexpected OsmAnd speed/bearing params: %v", receivedQuery)
+	}
+	if receivedQuery.Get("altitude") != "10.50" || receivedQuery.Get("accuracy") != "1.20" {
+		t.Errorf("unexpected OsmAnd altitude/accuracy params: %v", receivedQuery)
 	}
 }

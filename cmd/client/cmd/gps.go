@@ -2,9 +2,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
 
 	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
@@ -60,16 +64,20 @@ var gpsCmd = &cobra.Command{
 			fmt.Println(out)
 
 		case "sender":
-			// Hidden command used by the background service to run the sender
-			targetURL := os.Getenv("gps_target_url")
+			// Hidden command used by the background service to run the OsmAnd HTTP sender
+			targetURL := strings.TrimSpace(os.Getenv("gps_target_url"))
 
 			if targetURL == "" {
 				fmt.Println("Error: gps_target_url environment variable is not set")
 				os.Exit(1)
 			}
 
-			err := gps.RunSender(context.Background(), gpsPort, targetURL)
-			if err != nil {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			senderCfg := gps.DefaultSenderConfig(gpsPort, targetURL)
+			err := gps.RunSenderWithConfig(ctx, senderCfg)
+			if err != nil && !errors.Is(err, context.Canceled) {
 				fmt.Printf("Error running GPS sender: %v\n", err)
 				os.Exit(1)
 			}

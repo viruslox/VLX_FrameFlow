@@ -15,30 +15,34 @@ For the full system design, see **[ARCHITECTURE.md](ARCHITECTURE.md)**. For enab
 
 ## The VLX Stream Flow ecosystem
 
-VLX FrameFlow is one of three cooperating services in the **VLX Stream Flow** ecosystem — an end-to-end, self-hosted stack for IRL and studio broadcasting that runs from the field camera all the way to the streaming platform.
+VLX FrameFlow is one of four cooperating services in the **VLX Stream Flow** ecosystem — an end-to-end, self-hosted stack for IRL and studio broadcasting that runs from the field camera and GPS tracker all the way to the streaming platform.
 
 | Project | Tier | Responsibility | |
 | :--- | :--- | :--- | :--- |
-| **[VLX FrameFlow](https://github.com/viruslox/VLX_FrameFlow)** | Edge & Transport | Bonded uplink (MLVPN + MPTCP), RK3588 SBC multi-camera SRT encode, GPS telemetry, VPS relay | **← this repository** |
+| **[VLX FrameFlow](https://github.com/viruslox/VLX_FrameFlow)** | Edge & Transport | Bonded uplink (MLVPN + MPTCP), RK3588 SBC multi-camera SRT encode, local `gpsd` + OsmAnd telemetry sender, VPS relay | **← this repository** |
+| **[VLX PathFlow](https://github.com/viruslox/VLX_PathFlow)** | Geospatial & Telemetry | OsmAnd/Traccar HTTP ingest, fleet & external trackers, teams, server-side exclusion zones, private ops map, modular HUD & map overlays | |
 | **[VLX VisionBridge](https://github.com/viruslox/VLX_VisionBridge)** | Composition | Headless Chromium-DOM scene compositor + GStreamer capture → MediaMTX restream | |
-| **[VLX ChatBridge](https://github.com/viruslox/VLX_ChatBridge)** | Control & Engagement | Twitch/YouTube events, Discord audio gateway, overlays, and the ecosystem command router | |
+| **[VLX ChatBridge](https://github.com/viruslox/VLX_ChatBridge)** | Control & Engagement | Twitch/YouTube events, Discord audio gateway, chat/alert overlays, and the ecosystem command router | |
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'fontFamily':'ui-monospace, monospace'}}}%%
 flowchart LR
     classDef ff  fill:#1f6f5c,stroke:#0b3b30,color:#fff;
+    classDef pf  fill:#c2410c,stroke:#7c2d12,color:#fff;
     classDef vb  fill:#3b5bdb,stroke:#1e3a8a,color:#fff;
     classDef cb  fill:#7048e8,stroke:#3b2a86,color:#fff;
     classDef mtx fill:#b08900,stroke:#6b5300,color:#fff;
     classDef ext fill:#495057,stroke:#212529,color:#fff;
 
-    subgraph EDGE["FIELD UNIT · SBC"]
-        FFC["FrameFlow Client<br/>cameraman · FFmpeg · GPS"]:::ff
+    subgraph EDGE["FIELD UNITS & TRACKERS"]
+        FFC["FrameFlow Client (Fleet)<br/>cameraman · FFmpeg · gpsd"]:::ff
+        EXT["External Trackers (Send-Only)<br/>Android / iOS · OsmAnd / Traccar"]:::ext
     end
-    subgraph VPS["REFERENCE VPS · relay + control + composite"]
-        FFS["FrameFlow Server<br/>relay · firewall"]:::ff
+    subgraph VPS["REFERENCE VPS · relay + geo + control + composite"]
+        FFS["FrameFlow Server<br/>relay · firewall · peers.yaml"]:::ff
         RMTX(("MediaMTX ingest<br/>zero-drop fallback")):::mtx
-        CB["ChatBridge<br/>events · audio · overlays · router"]:::cb
+        PF["PathFlow<br/>OsmAnd ingest · privacy zones<br/>teams · HUD & map overlays"]:::pf
+        CB["ChatBridge<br/>events · audio · chat overlays · router"]:::cb
         VB["VisionBridge<br/>Chromium DOM · GStreamer"]:::vb
         VMTX(("MediaMTX egress<br/>RTMPS / TLS")):::mtx
     end
@@ -48,9 +52,13 @@ flowchart LR
     end
 
     FFC  -- "SRT · bonded (MLVPN)" --> RMTX
-    FFC  -- "POST /api/gps (MLVPN)" --> CB
+    FFC  -- "OsmAnd HTTP (MLVPN :8010)" --> PF
+    EXT  -- "OsmAnd HTTP (HTTPS + token)" --> PF
     FFC  -. "MLVPN tunnel 10.1.10.x" .- FFS
+    FFS  -. "peers.yaml (fleet sync)" .- PF
     CB   -- "HTTP relay /api/v1/relay/*" --> FFS
+    CB   -- "HTTP Control API :8780" --> PF
+    PF   -- "HUD & Map overlays → Z-layer" --> VB
     RMTX -- "WebRTC/WHEP → Z-layer" --> VB
     CB   -- "IPC /tmp/vlx_control.sock" --> VB
     VB   -- "RTMP 127.0.0.1:1999/streamout" --> VMTX
@@ -59,7 +67,7 @@ flowchart LR
     CB   <-- "voice + chat" --> DC
 ```
 
-**FrameFlow's role in the ecosystem:** FrameFlow originates the live A/V feed and the telemetry stream. Its SBC client encodes cameras to SRT and pushes them over a bonded MLVPN tunnel to the FrameFlow Server's MediaMTX, where VisionBridge picks them up as a composition layer. In parallel, FrameFlow's GPS module POSTs telemetry to ChatBridge, and ChatBridge issues remote-control commands back to the SBC through FrameFlow's Server-side HTTP relay. The canonical inter-service contracts (ports, relay endpoints, GPS payload) are specified in **[ARCHITECTURE.md → VLX Stream Flow contracts](ARCHITECTURE.md#vlx-stream-flow-contracts)**.
+**FrameFlow's role in the ecosystem:** FrameFlow originates the live A/V feed and the fleet GPS stream. Its SBC client encodes cameras to SRT and pushes them over a bonded MLVPN tunnel to the FrameFlow Server's MediaMTX, where VisionBridge picks them up as a composition layer. In parallel, FrameFlow's GPS module reads local `gpsd` and pushes standard **OsmAnd/Traccar HTTP** telemetry to **VLX PathFlow** (`:8010`), while ChatBridge issues remote-control commands back to the SBC through FrameFlow's Server-side HTTP relay. The canonical inter-service contracts (ports, relay endpoints, OsmAnd telemetry) are specified in **[ARCHITECTURE.md → VLX Stream Flow contracts](ARCHITECTURE.md#vlx-stream-flow-contracts)**.
 
 ---
 
@@ -145,7 +153,7 @@ All runtime modules run as the dedicated service user (default `frameflow`) via 
 | `AP start` \| `stop` \| `status` | Control the Wi-Fi Access Point (hotspot). |
 | `cameraman <VxAy> <start\|stop\|status>` | Manage a V4L2/FFmpeg → SRT encoding pipeline. |
 | `mediamtx <start\|stop\|status>` | Manage the local MediaMTX service. |
-| `gps <start\|stop\|status>` | Manage GPS/telemetry (gpsd + JSON push). |
+| `gps <start\|stop\|status>` | Manage GPS/telemetry (local `gpsd` + OsmAnd HTTP push to PathFlow). |
 
 ### Cameraman
 
@@ -161,7 +169,7 @@ Captures video/audio dynamically via `v4l2-ctl` and `arecord`, then streams over
 ./vlx_frameflow gps <start|stop|status>
 ```
 
-Controls `gpsd`, auto-detects USB/serial GPS hardware, reads TPV data via `gpspipe`, and POSTs JSON telemetry to `gps_target_url`. In the VLX Stream Flow topology this endpoint is **ChatBridge's** `POST /api/gps` receiver (see the [GPS telemetry contract](ARCHITECTURE.md#3-gps-telemetry-contract-frameflow--chatbridge)).
+Controls `gpsd`, auto-detects USB/serial GPS hardware, streams `TPV` reports from `gpsd`, and pushes standard **OsmAnd / Traccar HTTP** telemetry (`speed_unit=ms`, `bearing`, `altitude`, `accuracy`) to `gps_target_url`. In the VLX Stream Flow topology this endpoint is **VLX PathFlow's** `POST /api/v1/ingest/osmand` receiver on port `8010` (see the [GPS telemetry contract](ARCHITECTURE.md#3-gps-telemetry-contract--frameflow--external-trackers--pathflow)).
 
 ---
 
@@ -204,7 +212,8 @@ This shell-sourced `KEY="value"` file holds all runtime environment variables (g
 | `CAM_PATH_PREFIX` | Remote MediaMTX path prefix (default `cameraman`). |
 | `CAM_VIDEO_ENCODER` | Video encoder selection: `auto` (probes RK3588 hardware `h264_rkmpp` / `h264_v4l2m2m`, fallback `libx264`), `h264_rkmpp`, or `libx264`. |
 | `CAM_VIDEO_PRESET` | x264 encoding preset when `libx264` is used (`veryfast` default on 8-core RK3588, `faster`, `fast`, `ultrafast`). |
-| `GPSPORT` / `gps_target_url` | gpsd local port (default `1198`) and remote telemetry endpoint. |
+| `GPSPORT` / `gps_target_url` | Local `gpsd` port (default `1198`) and remote OsmAnd HTTP ingest URL (e.g. `http://10.1.10.1:8010/api/v1/ingest/osmand`). |
+| `GPS_DEVICE_ID` / `GPS_TOKEN` / `GPS_INTERVAL_SEC` | Fleet device slug sent as OsmAnd `id` (defaults to SBC hostname), optional `X-PathFlow-Token` secret, and push interval in seconds (default `5`). |
 | `SRT_URL` | Base SRT URL for bonded ingest; strictly validated before use. |
 
 ### Streaming endpoints
@@ -277,4 +286,4 @@ Tests cover system utilities, configuration parsing, slot derivation, relay rout
 
 ---
 
-<sub>VLX FrameFlow is part of the **VLX Stream Flow** ecosystem · [FrameFlow](https://github.com/viruslox/VLX_FrameFlow) · [VisionBridge](https://github.com/viruslox/VLX_VisionBridge) · [ChatBridge](https://github.com/viruslox/VLX_ChatBridge)</sub>
+<sub>VLX FrameFlow is part of the **VLX Stream Flow** ecosystem · [FrameFlow](https://github.com/viruslox/VLX_FrameFlow) · [PathFlow](https://github.com/viruslox/VLX_PathFlow) · [VisionBridge](https://github.com/viruslox/VLX_VisionBridge) · [ChatBridge](https://github.com/viruslox/VLX_ChatBridge)</sub>

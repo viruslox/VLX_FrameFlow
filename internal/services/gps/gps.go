@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/viruslox/vlx_frameflow/internal/sysutils"
@@ -43,9 +47,9 @@ func GetGPSDevice() (string, error) {
 		if err == nil {
 			lowerOut := strings.ToLower(out)
 			if strings.Contains(lowerOut, "modem") ||
-			   strings.Contains(lowerOut, "lte") ||
-			   strings.Contains(lowerOut, "airprime") ||
-			   strings.Contains(lowerOut, "wwan") {
+				strings.Contains(lowerOut, "lte") ||
+				strings.Contains(lowerOut, "airprime") ||
+				strings.Contains(lowerOut, "wwan") {
 				continue // Skip this device, it's a modem/LTE
 			}
 		}
@@ -141,44 +145,203 @@ func StatusGPSD() string {
 	return "gps: " + activeState
 }
 
+// TPVReport models a gpsd Time-Position-Velocity JSON report.
 type TPVReport struct {
-	Class string  `json:"class"`
-	Lat   float64 `json:"lat"`
-	Lon   float64 `json:"lon"`
-	Alt   float64 `json:"altMSL"`
-	Epx   float64 `json:"epx"`
-	Speed float64 `json:"speed"`
+	Class  string   `json:"class"`
+	Mode   int      `json:"mode"` // 0=unknown, 1=no fix, 2=2D, 3=3D
+	Time   string   `json:"time"` // ISO-8601 UTC timestamp from gpsd
+	Lat    *float64 `json:"lat"`
+	Lon    *float64 `json:"lon"`
+	AltMSL *float64 `json:"altMSL"`
+	Alt    *float64 `json:"alt"`
+	Eph    *float64 `json:"eph"`   // 2D horizontal error in meters
+	Epx    *float64 `json:"epx"`   // longitude error in meters
+	Epy    *float64 `json:"epy"`   // latitude error in meters
+	Speed  *float64 `json:"speed"` // m/s from gpsd
+	Track  *float64 `json:"track"` // course over ground in degrees
 }
 
-type Payload struct {
-	Lat      float64 `json:"lat"`
-	Lon      float64 `json:"lon"`
-	Alt      float64 `json:"alt"`
-	PosError float64 `json:"pos_error"`
-	Speed    float64 `json:"speed"`
+// SenderConfig configures the OsmAnd/Traccar HTTP telemetry transmitter targeting VLX_PathFlow.
+type SenderConfig struct {
+	GPSPort   string
+	TargetURL string
+	DeviceID  string
+	Token     string
+	Interval  time.Duration
 }
 
+// DefaultSenderConfig builds a SenderConfig from environment variables with sensible defaults.
+func DefaultSenderConfig(gpsPort, targetURL string) SenderConfig {
+	interval := 5 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("GPS_INTERVAL_SEC")); raw != "" {
+		if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+			interval = time.Duration(secs) * time.Second
+		}
+	}
+
+	deviceID := strings.TrimSpace(os.Getenv("GPS_DEVICE_ID"))
+	if deviceID == "" {
+		if host, err := os.Hostname(); err == nil {
+			if short, _, found := strings.Cut(host, "."); found && short != "" {
+				host = short
+			}
+			deviceID = sanitizeDeviceSlug(host)
+		}
+	}
+	if deviceID == "" {
+		deviceID = "frameflow-client"
+	}
+
+	return SenderConfig{
+		GPSPort:   gpsPort,
+		TargetURL: strings.TrimSpace(targetURL),
+		DeviceID:  deviceID,
+		Token:     strings.TrimSpace(os.Getenv("GPS_TOKEN")),
+		Interval:  interval,
+	}
+}
+
+func sanitizeDeviceSlug(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	lastHyphen := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastHyphen = false
+		} else if !lastHyphen && b.Len() > 0 {
+			b.WriteByte('-')
+			lastHyphen = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func isValidFinite(v *float64) bool {
+	return v != nil && !math.IsNaN(*v) && !math.IsInf(*v, 0)
+}
+
+func resolveHorizontalAccuracy(report TPVReport) (float64, bool) {
+	if isValidFinite(report.Eph) && *report.Eph >= 0 {
+		return *report.Eph, true
+	}
+	hasX := isValidFinite(report.Epx) && *report.Epx >= 0
+	hasY := isValidFinite(report.Epy) && *report.Epy >= 0
+	switch {
+	case hasX && hasY:
+		return math.Max(*report.Epx, *report.Epy), true
+	case hasX:
+		return *report.Epx, true
+	case hasY:
+		return *report.Epy, true
+	default:
+		return 0, false
+	}
+}
+
+// BuildOsmAndURL constructs a standard OsmAnd/Traccar HTTP telemetry URL from a gpsd TPVReport.
+// Speed is transmitted explicitly with speed_unit=ms (matching gpsd's native m/s output).
+func BuildOsmAndURL(cfg SenderConfig, report TPVReport, now time.Time) (string, error) {
+	if report.Lat == nil || report.Lon == nil {
+		return "", fmt.Errorf("missing lat/lon in TPV report")
+	}
+	if !isValidFinite(report.Lat) || !isValidFinite(report.Lon) {
+		return "", fmt.Errorf("non-finite lat/lon in TPV report")
+	}
+	if *report.Lat < -90 || *report.Lat > 90 || *report.Lon < -180 || *report.Lon > 180 {
+		return "", fmt.Errorf("lat/lon out of WGS84 range: lat=%v lon=%v", *report.Lat, *report.Lon)
+	}
+
+	u, err := url.Parse(strings.TrimSpace(cfg.TargetURL))
+	if err != nil {
+		return "", fmt.Errorf("invalid gps_target_url %q: %w", cfg.TargetURL, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("gps_target_url must be a valid http or https URL: %q", cfg.TargetURL)
+	}
+
+	q := u.Query()
+	deviceID := strings.TrimSpace(cfg.DeviceID)
+	if deviceID == "" {
+		deviceID = "frameflow-client"
+	}
+	q.Set("id", deviceID)
+	q.Set("lat", strconv.FormatFloat(*report.Lat, 'f', 6, 64))
+	q.Set("lon", strconv.FormatFloat(*report.Lon, 'f', 6, 64))
+
+	if isValidFinite(report.AltMSL) {
+		q.Set("altitude", strconv.FormatFloat(*report.AltMSL, 'f', 2, 64))
+	} else if isValidFinite(report.Alt) {
+		q.Set("altitude", strconv.FormatFloat(*report.Alt, 'f', 2, 64))
+	}
+
+	if isValidFinite(report.Speed) && *report.Speed >= 0 {
+		q.Set("speed", strconv.FormatFloat(*report.Speed, 'f', 3, 64))
+		q.Set("speed_unit", "ms")
+	}
+
+	if isValidFinite(report.Track) && *report.Track >= 0 && *report.Track <= 360 {
+		q.Set("bearing", strconv.FormatFloat(*report.Track, 'f', 2, 64))
+	}
+
+	if acc, ok := resolveHorizontalAccuracy(report); ok {
+		q.Set("accuracy", strconv.FormatFloat(acc, 'f', 2, 64))
+	}
+
+	ts := strings.TrimSpace(report.Time)
+	if ts == "" {
+		ts = now.UTC().Format(time.RFC3339)
+	}
+	q.Set("timestamp", ts)
+
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// RunSender connects to local gpsd and pushes standard OsmAnd HTTP telemetry to targetURL.
 func RunSender(ctx context.Context, gpsPort, targetURL string) error {
-	sysutils.Info("Starting native Go GPS API Sender...")
+	return RunSenderWithConfig(ctx, DefaultSenderConfig(gpsPort, targetURL))
+}
 
-	address := "localhost:" + gpsPort
+// RunSenderWithConfig connects to local gpsd and pushes standard OsmAnd HTTP telemetry to VLX_PathFlow.
+func RunSenderWithConfig(ctx context.Context, cfg SenderConfig) error {
+	if cfg.GPSPort == "" {
+		cfg.GPSPort = "1198"
+	}
+	if cfg.Interval <= 0 {
+		cfg.Interval = 5 * time.Second
+	}
+	sysutils.Info("Starting native Go GPS OsmAnd Sender (id=%s, interval=%s)...", cfg.DeviceID, cfg.Interval)
+
+	address := "localhost:" + cfg.GPSPort
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	var conn net.Conn
 	var err error
 
-	// Retry loop to connect to gpsd
+	// Retry loop to connect to gpsd (context-aware so shutdown is immediate)
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		conn, err = net.Dial("tcp", address)
+		conn, err = dialer.DialContext(ctx, "tcp", address)
 		if err == nil {
 			break
 		}
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(1 * time.Second):
+		}
 	}
 	defer conn.Close()
+
+	// Unblock scanner cleanly when ctx is cancelled without leaking a goroutine on EOF/error
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
 
 	// Tell gpsd to start sending JSON reports
 	_, err = conn.Write([]byte("?WATCH={\"enable\":true,\"json\":true}\n"))
@@ -188,6 +351,9 @@ func RunSender(ctx context.Context, gpsPort, targetURL string) error {
 
 	scanner := bufio.NewScanner(conn)
 	client := &http.Client{Timeout: 10 * time.Second}
+	inflight := make(chan struct{}, 1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 
 	var lastSend time.Time
 	for scanner.Scan() {
@@ -197,69 +363,74 @@ func RunSender(ctx context.Context, gpsPort, targetURL string) error {
 		default:
 		}
 
-		// Drain socket at max speed, process only every 5 seconds
-		if time.Since(lastSend) < 5*time.Second {
+		// Drain socket at max speed, rate-limit HTTP pushes by cfg.Interval
+		if !lastSend.IsZero() && time.Since(lastSend) < cfg.Interval {
 			continue
 		}
 
 		line := scanner.Bytes()
-		var report TPVReport
-
-		// Fast check for class TPV before full unmarshal
 		if !bytes.Contains(line, []byte(`"class":"TPV"`)) {
 			continue
 		}
 
+		var report TPVReport
 		if err := json.Unmarshal(line, &report); err != nil {
 			sysutils.Warning("Failed to unmarshal TPV report: %v", err)
 			continue
 		}
-
-		if report.Class != "TPV" {
+		if report.Class != "TPV" || report.Mode == 1 || report.Lat == nil || report.Lon == nil {
 			continue
 		}
 
-		payload := Payload{
-			Lat:      report.Lat,
-			Lon:      report.Lon,
-			Alt:      report.Alt,
-			PosError: report.Epx,
-			Speed:    report.Speed,
-		}
-
-		jsonData, err := json.Marshal(payload)
+		reqURL, err := BuildOsmAndURL(cfg, report, time.Now().UTC())
 		if err != nil {
-			sysutils.Warning("Failed to marshal payload: %v", err)
+			sysutils.Warning("Failed to build OsmAnd URL: %v", err)
 			continue
 		}
 
-		req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewBuffer(jsonData))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, nil)
 		if err != nil {
 			sysutils.Warning("Failed to create HTTP request: %v", err)
 			continue
 		}
+		if cfg.Token != "" {
+			req.Header.Set("X-PathFlow-Token", cfg.Token)
+		}
 
-		req.Header.Set("Content-Type", "application/json")
+		// Drop new push if a previous HTTP call is still in flight (prevents goroutine pile-up on link outage)
+		select {
+		case inflight <- struct{}{}:
+		default:
+			continue
+		}
 
 		lastSend = time.Now()
-		// Fire and forget POST request
+		wg.Add(1)
 		go func(r *http.Request) {
+			defer wg.Done()
+			defer func() { <-inflight }()
+
 			resp, err := client.Do(r)
 			if err != nil {
-				sysutils.Warning("Failed to send GPS data: %v", err)
+				if ctx.Err() == nil {
+					sysutils.Warning("Failed to send GPS data: %v", err)
+				}
 				return
 			}
 			defer func() {
-				io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
 			}()
 
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				sysutils.Warning("API returned non-200 status code: %d", resp.StatusCode)
+				sysutils.Warning("GPS ingest returned non-2xx status code: %d", resp.StatusCode)
 			}
 		}(req)
 	}
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("error reading from gpsd: %w", err)
 	}

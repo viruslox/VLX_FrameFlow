@@ -13,11 +13,17 @@ MEDIAMTX_DIR="/opt/mediamtx"
 # Automatically generated during interactive setup if left empty.
 AP_PASSWORD=""
 
-# GPS Tracker
+# GPS Tracker (local gpsd -> OsmAnd/Traccar HTTP egress to VLX_PathFlow)
 # gpsd local port (default: 1198)
 GPSPORT="1198"
-# Remote HTTP/HTTPS telemetry endpoint for pushing GPS data (e.g. "http://10.1.10.1:8000/api/gps")
+# Remote OsmAnd/Traccar HTTP ingest endpoint (e.g. "http://10.1.10.1:8010/api/v1/ingest/osmand")
 gps_target_url=""
+# Fleet device slug sent as OsmAnd `id` (matches peers.yaml name; defaults to SBC hostname when empty)
+GPS_DEVICE_ID=""
+# Optional write-only ingest token sent via X-PathFlow-Token header (not required on trusted MLVPN CIDRs)
+GPS_TOKEN=""
+# Minimum interval in seconds between GPS pushes (default: 5)
+GPS_INTERVAL_SEC="5"
 
 # Network & Dual-Protocol Bonding Settings
 # Specifies role-aware privilege scoping. Leave empty for CLIENT role on SBCs.

@@ -25,7 +25,7 @@ The URL pattern is `/api/v1/relay/<module>/<action>`.
 | `mediamtx` | `/start` | Starts the internal MediaMTX instance (wificam RTMP ingest). |
 | `mediamtx` | `/stop` | Stops the internal MediaMTX instance. |
 | `mediamtx` | `/status` | Returns the MediaMTX status. |
-| `gps` | `/start` | Starts the GPS telemetry transmitter (`gpsd` to `ChatBridge`). |
+| `gps` | `/start` | Starts the GPS telemetry transmitter (local `gpsd` → `VLX_PathFlow` OsmAnd HTTP). |
 | `gps` | `/stop` | Stops the GPS transmitter. |
 | `gps` | `/status` | Returns GPS transmitter status. |
 | `frameflow/client` | `/start` | Starts the core FrameFlow client services. |
@@ -88,19 +88,19 @@ You can trigger any of these endpoints using ChatBridge's `webhook` transport in
 }
 ```
 
-## 3. GPS Telemetry Egress (SBC to ChatBridge)
+## 3. GPS Telemetry Egress (SBC to VLX PathFlow)
 
-While ChatBridge controls FrameFlow via HTTP, FrameFlow constantly pushes telemetry back to ChatBridge.
+While ChatBridge controls FrameFlow via the VPS HTTP relay, FrameFlow's GPS module reads local `gpsd` (`TPV` reports) and pushes standard **OsmAnd / Traccar HTTP** telemetry to **VLX PathFlow** over MLVPN (`POST http://10.1.10.1:8010/api/v1/ingest/osmand`, default interval `5s`):
 
-The SBC `gps` service routinely performs an HTTP POST to ChatBridge (`POST http://10.1.10.1:8000/api/gps`) containing the following payload structure:
-
-```json
-{
-  "lat": 45.4642,
-  "lon": 9.1900,
-  "alt": 120.5,
-  "pos_error": 5.2,
-  "speed": 12.3
-}
+```text
+POST http://10.1.10.1:8010/api/v1/ingest/osmand?id=backpack-01&lat=45.464200&lon=9.190000&altitude=120.50&speed=12.300&speed_unit=ms&bearing=84.20&accuracy=5.20&timestamp=2026-12-10T12:00:00Z
 ```
-*Note: This data is internally intercepted by ChatBridge, formatted, and emitted over WebSockets for overlays without user configuration needed.*
+
+- `id`: configured via `GPS_DEVICE_ID` (matching the fleet peer slug in `peers.yaml`; defaults to the SBC hostname).
+- `speed_unit=ms`: explicitly preserves `gpsd`'s native meters-per-second output.
+- Optional `X-PathFlow-Token` header: sent automatically when `GPS_TOKEN` is configured in `frameflow.settings` (not required on trusted MLVPN CIDRs when PathFlow's fleet fast-lane is enabled).
+- Reports with `mode=1` (no GPS fix) or missing coordinates are skipped automatically.
+
+---
+
+<sub>VLX FrameFlow is part of the **VLX Stream Flow** ecosystem · [FrameFlow](https://github.com/viruslox/VLX_FrameFlow) · [PathFlow](https://github.com/viruslox/VLX_PathFlow) · [VisionBridge](https://github.com/viruslox/VLX_VisionBridge) · [ChatBridge](https://github.com/viruslox/VLX_ChatBridge)</sub>
