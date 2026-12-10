@@ -5,6 +5,12 @@ config/*.conf
 !config/*.template
 !config/*.example
 
+# Runtime data
+var/
+*.db
+*.db-shm
+*.db-wal
+
 # Node / Frontend
 node_modules/
 frontend_app/node_modules/

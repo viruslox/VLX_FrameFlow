@@ -422,3 +422,108 @@ func TestRunSender(t *testing.T) {
 		t.Errorf("unexpected OsmAnd altitude/accuracy params: %v", receivedQuery)
 	}
 }
+
+func TestRunSenderReconnectsAfterGPSDEOF(t *testing.T) {
+	receivedLats := make(chan string, 4)
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedLats <- r.URL.Query().Get("lat")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer apiServer.Close()
+
+	listener, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer listener.Close()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+
+	// Accept two sequential connections: first sends a fix then closes (simulating gpsd restart),
+	// second sends a new fix that MUST arrive after reconnect.
+	go func() {
+		fixes := []string{
+			`{"class":"TPV","mode":3,"lat":45.1000,"lon":9.1000}` + "\n",
+			`{"class":"TPV","mode":3,"lat":45.2000,"lon":9.2000}` + "\n",
+		}
+		for _, payload := range fixes {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 512)
+			_, _ = conn.Read(buf)
+			_, _ = conn.Write([]byte(payload))
+			_ = conn.Close()
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- RunSenderWithConfig(ctx, SenderConfig{
+			GPSPort:   port,
+			TargetURL: apiServer.URL + "/api/v1/ingest/osmand",
+			DeviceID:  "backpack-01",
+			Interval:  50 * time.Millisecond,
+		})
+	}()
+
+	var got []string
+	deadline := time.After(4 * time.Second)
+	for len(got) < 2 {
+		select {
+		case lat := <-receivedLats:
+			got = append(got, lat)
+		case <-deadline:
+			cancel()
+			t.Fatalf("timed out waiting for 2 fixes across gpsd EOF reconnect, got %v", got)
+		}
+	}
+	cancel()
+	<-done
+
+	if got[0] != "45.100000" || got[1] != "45.200000" {
+		t.Errorf("expected fixes [45.100000 45.200000] across reconnect, got %v", got)
+	}
+}
+
+func TestStartAndStatusGPSDChecksSenderUnit(t *testing.T) {
+	originalRunCommand := sysutils.RunCommand
+	defer func() { sysutils.RunCommand = originalRunCommand }()
+
+	// Case 1: gpsd is active, sender is inactive -> StartGPSD must start ONLY frameflow-gps-sender
+	var startedUnits []string
+	sysutils.RunCommand = func(timeout time.Duration, name string, args ...string) (string, error) {
+		if name == "systemctl" && len(args) >= 3 && args[1] == "is-active" {
+			unit := args[len(args)-1]
+			if unit == "frameflow-gpsd" || unit == "frameflow-gpsd.service" {
+				return "active", nil
+			}
+			return "failed", fmt.Errorf("inactive")
+		}
+		if name == "systemctl" && len(args) >= 2 && args[1] == "show" {
+			return "loaded", nil
+		}
+		if name == "systemd-run" {
+			for _, a := range args {
+				if len(a) > 7 && a[:7] == "--unit=" {
+					startedUnits = append(startedUnits, a[7:])
+				}
+			}
+			return "", nil
+		}
+		return "", nil
+	}
+
+	if err := StartGPSD("1198"); err != nil {
+		t.Fatalf("StartGPSD failed when restarting stopped sender: %v", err)
+	}
+	if len(startedUnits) != 1 || startedUnits[0] != "frameflow-gps-sender" {
+		t.Errorf("expected only frameflow-gps-sender to be started, got %v", startedUnits)
+	}
+
+	// Case 2: StatusGPSD must surface failed sender instead of falsely reporting "gps: active"
+	if status := StatusGPSD(); status != "gps: failed (sender failed)" {
+		t.Errorf("expected 'gps: failed (sender failed)', got %q", status)
+	}
+}

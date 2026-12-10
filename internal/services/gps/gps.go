@@ -69,56 +69,61 @@ func GetGPSDevice() (string, error) {
 
 func StartGPSD(gpsPort string) error {
 	gpsdUnit := "frameflow-gpsd"
+	senderUnit := "frameflow-gps-sender"
 
-	sysutils.RunCommand(5*time.Second, "systemctl", "--user", "reset-failed", "frameflow-gpsd")
-	sysutils.RunCommand(5*time.Second, "systemctl", "--user", "reset-failed", "frameflow-gps-sender")
+	sysutils.RunCommand(5*time.Second, "systemctl", "--user", "reset-failed", gpsdUnit)
+	sysutils.RunCommand(5*time.Second, "systemctl", "--user", "reset-failed", senderUnit)
 
-	// Check if already running
-	_, err := sysutils.RunCommand(5*time.Second, "systemctl", "--user", "is-active", "--quiet", gpsdUnit)
-	if err == nil {
+	_, gpsdErr := sysutils.RunCommand(5*time.Second, "systemctl", "--user", "is-active", "--quiet", gpsdUnit)
+	_, senderErr := sysutils.RunCommand(5*time.Second, "systemctl", "--user", "is-active", "--quiet", senderUnit)
+	if gpsdErr == nil && senderErr == nil {
 		sysutils.Info("GPS Tracker services are already running.")
 		return nil
 	}
 
-	device, err := GetGPSDevice()
-	if err != nil || device == "" {
-		return fmt.Errorf("No GPS device found (ttyACM/ttyUSB). Aborting.")
+	if gpsdErr != nil {
+		device, err := GetGPSDevice()
+		if err != nil || device == "" {
+			return fmt.Errorf("No GPS device found (ttyACM/ttyUSB). Aborting.")
+		}
+		devicePath := "/dev/" + device
+		sysutils.Info("Found GPS device: %s", devicePath)
+
+		gpsdBinOut, err := sysutils.RunCommand(5*time.Second, "which", "gpsd")
+		if err != nil {
+			return fmt.Errorf("gpsd binary not found: %w", err)
+		}
+		gpsdBin := strings.TrimSpace(gpsdBinOut)
+
+		// Start GPSD Service
+		sysutils.Info("Starting GPSD on port %s...", gpsPort)
+		_, err = sysutils.RunCommand(10*time.Second, "systemd-run", "--user",
+			"--unit="+gpsdUnit,
+			"--description=VLX FrameFlow GPS Daemon",
+			"--collect",
+			"--property=Restart=on-failure",
+			"--property=RestartSec=5",
+			"--service-type=exec",
+			gpsdBin, "-N", "-n", "-S", gpsPort, devicePath)
+
+		if err != nil {
+			return fmt.Errorf("Failed to start GPSD: %w", err)
+		}
 	}
-	devicePath := "/dev/" + device
-	sysutils.Info("Found GPS device: %s", devicePath)
 
-	gpsdBinOut, err := sysutils.RunCommand(5*time.Second, "which", "gpsd")
-	if err != nil {
-		return fmt.Errorf("gpsd binary not found: %w", err)
-	}
-	gpsdBin := strings.TrimSpace(gpsdBinOut)
-
-	// Start GPSD Service
-	sysutils.Info("Starting GPSD on port %s...", gpsPort)
-	_, err = sysutils.RunCommand(10*time.Second, "systemd-run", "--user",
-		"--unit="+gpsdUnit,
-		"--description=VLX FrameFlow GPS Daemon",
-		"--collect",
-		"--property=Restart=on-failure",
-		"--property=RestartSec=5",
-		"--service-type=exec",
-		gpsdBin, "-N", "-n", "-S", gpsPort, devicePath)
-
-	if err != nil {
-		return fmt.Errorf("Failed to start GPSD: %w", err)
-	}
-
-	vlxClientPath, _ := os.Executable()
-	_, err = sysutils.RunCommand(10*time.Second, "systemd-run", "--user",
-		"--unit=frameflow-gps-sender",
-		"--description=VLX FrameFlow GPS Sender",
-		"--collect",
-		"--property=Restart=on-failure",
-		"--property=RestartSec=5",
-		"--service-type=exec",
-		vlxClientPath, "gps", "sender")
-	if err != nil {
-		return fmt.Errorf("Failed to start GPS Sender: %w", err)
+	if senderErr != nil {
+		vlxClientPath, _ := os.Executable()
+		_, err := sysutils.RunCommand(10*time.Second, "systemd-run", "--user",
+			"--unit="+senderUnit,
+			"--description=VLX FrameFlow GPS Sender",
+			"--collect",
+			"--property=Restart=on-failure",
+			"--property=RestartSec=5",
+			"--service-type=exec",
+			vlxClientPath, "gps", "sender")
+		if err != nil {
+			return fmt.Errorf("Failed to start GPS Sender: %w", err)
+		}
 	}
 
 	return nil
@@ -141,6 +146,20 @@ func StatusGPSD() string {
 	activeState := strings.TrimSpace(out)
 	if err != nil && activeState == "" {
 		return "gps: inactive"
+	}
+	if activeState == "active" {
+		senderOut, senderErr := sysutils.RunCommand(5*time.Second, "systemctl", "--user", "is-active", "frameflow-gps-sender.service")
+		senderState := strings.TrimSpace(senderOut)
+		if senderErr != nil {
+			switch senderState {
+			case "failed":
+				return "gps: failed (sender failed)"
+			case "activating", "deactivating":
+				return "gps: " + senderState
+			default:
+				return "gps: inactive (sender stopped)"
+			}
+		}
 	}
 	return "gps: " + activeState
 }
@@ -192,9 +211,17 @@ func DefaultSenderConfig(gpsPort, targetURL string) SenderConfig {
 		deviceID = "frameflow-client"
 	}
 
+	target := strings.TrimSpace(targetURL)
+	if target == "" {
+		target = strings.TrimSpace(os.Getenv("gps_target_url"))
+	}
+	if target == "" {
+		target = strings.TrimSpace(os.Getenv("GPS_TARGET_URL"))
+	}
+
 	return SenderConfig{
 		GPSPort:   gpsPort,
-		TargetURL: strings.TrimSpace(targetURL),
+		TargetURL: target,
 		DeviceID:  deviceID,
 		Token:     strings.TrimSpace(os.Getenv("GPS_TOKEN")),
 		Interval:  interval,
@@ -304,6 +331,7 @@ func RunSender(ctx context.Context, gpsPort, targetURL string) error {
 }
 
 // RunSenderWithConfig connects to local gpsd and pushes standard OsmAnd HTTP telemetry to VLX_PathFlow.
+// It automatically reconnects if gpsd restarts or closes the TCP stream, exiting only when ctx is cancelled.
 func RunSenderWithConfig(ctx context.Context, cfg SenderConfig) error {
 	if cfg.GPSPort == "" {
 		cfg.GPSPort = "1198"
@@ -315,21 +343,56 @@ func RunSenderWithConfig(ctx context.Context, cfg SenderConfig) error {
 
 	address := "localhost:" + cfg.GPSPort
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	var conn net.Conn
-	var err error
+	client := &http.Client{Timeout: 10 * time.Second}
+	inflight := make(chan struct{}, 1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 
-	// Retry loop to connect to gpsd (context-aware so shutdown is immediate)
+	var lastSend time.Time
+
 	for {
-		conn, err = dialer.DialContext(ctx, "tcp", address)
-		if err == nil {
-			break
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(1 * time.Second):
+				continue
+			}
+		}
+
+		if err := streamFromGPSD(ctx, conn, cfg, client, inflight, &wg, &lastSend); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			sysutils.Warning("gpsd stream interrupted (%v); reconnecting...", err)
+		} else if ctx.Err() != nil {
+			return ctx.Err()
+		} else {
+			sysutils.Warning("gpsd closed TCP connection (EOF); reconnecting...")
+		}
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(1 * time.Second):
 		}
 	}
+}
+
+func streamFromGPSD(
+	ctx context.Context,
+	conn net.Conn,
+	cfg SenderConfig,
+	client *http.Client,
+	inflight chan struct{},
+	wg *sync.WaitGroup,
+	lastSend *time.Time,
+) error {
 	defer conn.Close()
 
 	// Unblock scanner cleanly when ctx is cancelled without leaking a goroutine on EOF/error
@@ -344,18 +407,11 @@ func RunSenderWithConfig(ctx context.Context, cfg SenderConfig) error {
 	}()
 
 	// Tell gpsd to start sending JSON reports
-	_, err = conn.Write([]byte("?WATCH={\"enable\":true,\"json\":true}\n"))
-	if err != nil {
+	if _, err := conn.Write([]byte("?WATCH={\"enable\":true,\"json\":true}\n")); err != nil {
 		return fmt.Errorf("failed to write watch command to gpsd: %w", err)
 	}
 
 	scanner := bufio.NewScanner(conn)
-	client := &http.Client{Timeout: 10 * time.Second}
-	inflight := make(chan struct{}, 1)
-	var wg sync.WaitGroup
-	defer wg.Wait()
-
-	var lastSend time.Time
 	for scanner.Scan() {
 		select {
 		case <-ctx.Done():
@@ -364,7 +420,7 @@ func RunSenderWithConfig(ctx context.Context, cfg SenderConfig) error {
 		}
 
 		// Drain socket at max speed, rate-limit HTTP pushes by cfg.Interval
-		if !lastSend.IsZero() && time.Since(lastSend) < cfg.Interval {
+		if !lastSend.IsZero() && time.Since(*lastSend) < cfg.Interval {
 			continue
 		}
 
@@ -404,7 +460,7 @@ func RunSenderWithConfig(ctx context.Context, cfg SenderConfig) error {
 			continue
 		}
 
-		lastSend = time.Now()
+		*lastSend = time.Now()
 		wg.Add(1)
 		go func(r *http.Request) {
 			defer wg.Done()
@@ -431,9 +487,5 @@ func RunSenderWithConfig(ctx context.Context, cfg SenderConfig) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("error reading from gpsd: %w", err)
-	}
-
-	return nil
+	return scanner.Err()
 }

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
+	"github.com/viruslox/vlx_frameflow/internal/config"
 	"github.com/viruslox/vlx_frameflow/internal/services/gps"
 )
 
@@ -31,7 +31,13 @@ var gpsCmd = &cobra.Command{
 		}
 
 		settingsPath := filepath.Join(vlxSuiteDir, "etc", "frameflow.settings")
-		_ = godotenv.Load(settingsPath)
+		if settings, err := config.ParseSettingsFile(settingsPath); err == nil {
+			for k, v := range settings {
+				if _, exists := os.LookupEnv(k); !exists {
+					_ = os.Setenv(k, v)
+				}
+			}
+		}
 
 		action := args[0]
 
@@ -66,6 +72,9 @@ var gpsCmd = &cobra.Command{
 		case "sender":
 			// Hidden command used by the background service to run the OsmAnd HTTP sender
 			targetURL := strings.TrimSpace(os.Getenv("gps_target_url"))
+			if targetURL == "" {
+				targetURL = strings.TrimSpace(os.Getenv("GPS_TARGET_URL"))
+			}
 
 			if targetURL == "" {
 				fmt.Println("Error: gps_target_url environment variable is not set")

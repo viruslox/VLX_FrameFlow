@@ -80,4 +80,31 @@ func TestMergeConfigs_YAMLAndKeyValFiles(t *testing.T) {
 	if strings.Contains(out, "obsoleteFlag") {
 		t.Errorf("expected obsolete YAML key removed, got:\n%s", out)
 	}
+
+	// Verify MediaMTX merge preserves user-defined custom paths (e.g. WireGuard homecam) while still pruning obsolete top-level keys
+	mtxTmpl := filepath.Join(tmp, "mediamtx_server.settings.template")
+	mtxTgt := filepath.Join(tmp, "mediamtx.settings")
+	if err := os.WriteFile(mtxTmpl, []byte("logLevel: info\npaths:\n  ~^wificam:\n  ~^cameraman:\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mtxTgt, []byte("logLevel: debug\nlegacyKey: true\npaths:\n  ~^cameraman:\n  ~^homecam:\n    source: publisher\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := mergeConfigs(mtxTmpl, mtxTgt); err != nil {
+		t.Fatalf("mergeConfigs MediaMTX failed: %v", err)
+	}
+	mtxOutBytes, err := os.ReadFile(mtxTgt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtxOut := string(mtxOutBytes)
+	if !strings.Contains(mtxOut, "~^homecam:") || !strings.Contains(mtxOut, "source: publisher") {
+		t.Errorf("expected custom MediaMTX path ~^homecam to be preserved, got:\n%s", mtxOut)
+	}
+	if !strings.Contains(mtxOut, "~^wificam:") {
+		t.Errorf("expected missing template path ~^wificam to be inserted, got:\n%s", mtxOut)
+	}
+	if strings.Contains(mtxOut, "legacyKey") {
+		t.Errorf("expected obsolete top-level key legacyKey to be pruned, got:\n%s", mtxOut)
+	}
 }

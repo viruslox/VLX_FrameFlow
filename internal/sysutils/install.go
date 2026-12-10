@@ -124,12 +124,57 @@ func mergeKeyValueContent(templateStr, targetStr string) string {
 	return res
 }
 
+// writeFileAtomic writes data to path via a sibling temp file + atomic rename,
+// preserving existing file permissions when the destination already exists.
+func writeFileAtomic(path string, data []byte, defaultPerm os.FileMode) error {
+	perm := defaultPerm
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".vlx-cfg-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 // syncYAMLNodes synchronizes dest MappingNode against tmpl MappingNode in-place:
-// - Reorders keys to match tmpl
+// - Reorders template keys to match tmpl
 // - Inserts missing keys from tmpl at their exact template position
 // - Preserves existing user scalar/sequence values untouched
-// - Removes obsolete keys that are no longer present in tmpl (unless tmpl is empty, e.g. dynamic maps like paths.~^cameraman)
-func syncYAMLNodes(dest, tmpl *yaml.Node) {
+// - Preserves user comments when present, otherwise adopts template comments
+// - Removes obsolete keys that are no longer present in tmpl, EXCEPT inside
+//   user-extensible dynamic maps (listed in preserveExtraUnder, e.g. MediaMTX "paths")
+//   or when tmpl is an empty mapping.
+func syncYAMLNodes(dest, tmpl *yaml.Node, preserveExtraUnder map[string]bool) {
+	syncYAMLNodesRec(dest, tmpl, preserveExtraUnder, false)
+}
+
+func syncYAMLNodesRec(dest, tmpl *yaml.Node, preserveExtraUnder map[string]bool, keepExtraHere bool) {
 	if dest.Kind != yaml.MappingNode || tmpl.Kind != yaml.MappingNode {
 		return
 	}
@@ -142,33 +187,45 @@ func syncYAMLNodes(dest, tmpl *yaml.Node) {
 		destMap[dest.Content[j].Value] = j
 	}
 
-	newContent := make([]*yaml.Node, 0, len(tmpl.Content))
+	seenInTmpl := make(map[string]bool, len(tmpl.Content)/2)
+	newContent := make([]*yaml.Node, 0, len(dest.Content)+len(tmpl.Content))
 	for i := 0; i+1 < len(tmpl.Content); i += 2 {
 		tmplKey := tmpl.Content[i]
 		tmplVal := tmpl.Content[i+1]
+		seenInTmpl[tmplKey.Value] = true
 
 		if j, found := destMap[tmplKey.Value]; found {
 			dstKey := dest.Content[j]
 			dstVal := dest.Content[j+1]
 
-			if tmplKey.HeadComment != "" {
+			if dstKey.HeadComment == "" && tmplKey.HeadComment != "" {
 				dstKey.HeadComment = tmplKey.HeadComment
 			}
-			if tmplKey.LineComment != "" {
+			if dstKey.LineComment == "" && tmplKey.LineComment != "" {
 				dstKey.LineComment = tmplKey.LineComment
 			}
-			if tmplKey.FootComment != "" {
+			if dstKey.FootComment == "" && tmplKey.FootComment != "" {
 				dstKey.FootComment = tmplKey.FootComment
 			}
 
+			childKeepExtra := preserveExtraUnder != nil && preserveExtraUnder[tmplKey.Value]
 			if tmplVal.Kind == yaml.MappingNode && dstVal.Kind == yaml.MappingNode {
-				syncYAMLNodes(dstVal, tmplVal)
-			} else if tmplVal.LineComment != "" && dstVal.LineComment == "" {
+				syncYAMLNodesRec(dstVal, tmplVal, preserveExtraUnder, childKeepExtra)
+			} else if dstVal.LineComment == "" && tmplVal.LineComment != "" {
 				dstVal.LineComment = tmplVal.LineComment
 			}
 			newContent = append(newContent, dstKey, dstVal)
 		} else {
 			newContent = append(newContent, tmplKey, tmplVal)
+		}
+	}
+
+	if keepExtraHere {
+		for j := 0; j+1 < len(dest.Content); j += 2 {
+			k := dest.Content[j]
+			if !seenInTmpl[k.Value] {
+				newContent = append(newContent, k, dest.Content[j+1])
+			}
 		}
 	}
 	dest.Content = newContent
@@ -207,7 +264,19 @@ func mergeConfigs(templatePath, targetPath string) error {
 		}
 		if len(tmplNode.Content) > 0 && len(destNode.Content) > 0 &&
 			tmplNode.Content[0].Kind == yaml.MappingNode && destNode.Content[0].Kind == yaml.MappingNode {
-			syncYAMLNodes(destNode.Content[0], tmplNode.Content[0])
+			if destNode.HeadComment == "" {
+				destNode.HeadComment = tmplNode.HeadComment
+			}
+			if destNode.Content[0].HeadComment == "" {
+				destNode.Content[0].HeadComment = tmplNode.Content[0].HeadComment
+			}
+			// Preserve user-defined dynamic entries under MediaMTX "paths" (e.g. custom WireGuard/RTMP paths)
+			var dynamicMaps map[string]bool
+			if strings.Contains(strings.ToLower(filepath.Base(targetPath)), "mediamtx") ||
+				strings.Contains(strings.ToLower(filepath.Base(templatePath)), "mediamtx") {
+				dynamicMaps = map[string]bool{"paths": true}
+			}
+			syncYAMLNodes(destNode.Content[0], tmplNode.Content[0], dynamicMaps)
 		}
 		outBytes, err = yaml.Marshal(&destNode)
 		if err != nil {
@@ -215,7 +284,7 @@ func mergeConfigs(templatePath, targetPath string) error {
 		}
 	}
 
-	if err := os.WriteFile(targetPath, outBytes, 0644); err != nil {
+	if err := writeFileAtomic(targetPath, outBytes, 0644); err != nil {
 		return err
 	}
 	Info("Synchronized configuration %s with template %s", targetPath, filepath.Base(templatePath))
@@ -322,8 +391,12 @@ func InstallBinary(isServer bool) error {
 		}
 	}
 
-	// Try to copy configs from a config dir adjacent to the srcDir, or cwd
-	configSearchPaths := []string{"config", filepath.Join(filepath.Dir(srcDir), "config")}
+	// Try to copy configs from a config dir adjacent to the binary, its parent dir, or cwd
+	configSearchPaths := []string{
+		filepath.Join(srcDir, "config"),
+		filepath.Join(filepath.Dir(srcDir), "config"),
+		"config",
+	}
 
 	for _, searchPath := range configSearchPaths {
 		if _, err := os.Stat(searchPath); err == nil {
@@ -450,7 +523,7 @@ func InstallBinary(isServer bool) error {
 					newLines = append(newLines, line)
 				}
 			}
-			os.WriteFile(settingsPath, []byte(strings.Join(newLines, "\n")), 0644)
+			_ = writeFileAtomic(settingsPath, []byte(strings.Join(newLines, "\n")), 0644)
 		}
 	}
 
