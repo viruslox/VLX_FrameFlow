@@ -23,6 +23,8 @@ var installCmd = &cobra.Command{
 			fmt.Println("Install failed:", err)
 			os.Exit(1)
 		}
+
+		syncServerSystemdUnitsLive()
 	},
 }
 
