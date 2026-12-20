@@ -66,12 +66,27 @@ func TestSyncServerSystemdUnitsInDir_CreatesUpdatesAndIdempotent(t *testing.T) {
 		t.Errorf("expected hardened MPTCP unit, got:\n%s", string(mptcpRaw))
 	}
 	mlvpnRaw, _ := os.ReadFile(filepath.Join(systemdDir, "frameflow-mlvpn@.service"))
-	if strings.Contains(string(mlvpnRaw), "/usr/bin/sudo") || !strings.Contains(string(mlvpnRaw), "NoNewPrivileges=true") {
+	if strings.Contains(string(mlvpnRaw), "/usr/bin/sudo") || !strings.Contains(string(mlvpnRaw), "NoNewPrivileges=true") ||
+		!strings.Contains(string(mlvpnRaw), "ProtectHome=read-only") || !strings.Contains(string(mlvpnRaw), "CAP_DAC_READ_SEARCH") {
 		t.Errorf("expected sudo-less hardened MLVPN template, got:\n%s", string(mlvpnRaw))
 	}
 	backendRaw, _ := os.ReadFile(filepath.Join(systemdDir, "frameflow-backend.service"))
-	if !strings.Contains(string(backendRaw), "MemoryDenyWriteExecute=true") || !strings.Contains(string(backendRaw), "SystemCallErrorNumber=EPERM") {
-		t.Errorf("expected hardened backend unit, got:\n%s", string(backendRaw))
+	for _, want := range []string{
+		`Environment="GIN_MODE=release"`,
+		"ReadWritePaths=" + filepath.Join(suiteDir, "var") + " " + filepath.Join(suiteDir, "etc"),
+		"MemoryDenyWriteExecute=true",
+		"SystemCallErrorNumber=EPERM",
+	} {
+		if !strings.Contains(string(backendRaw), want) {
+			t.Errorf("expected hardened backend unit with %q, got:\n%s", want, string(backendRaw))
+		}
+	}
+	frontendRaw, _ := os.ReadFile(filepath.Join(systemdDir, "frameflow-frontend.service"))
+	if !strings.Contains(string(frontendRaw), `Environment="GIN_MODE=release"`) {
+		t.Errorf("expected frontend unit with GIN_MODE=release, got:\n%s", string(frontendRaw))
+	}
+	if strings.Contains(string(frontendRaw), "ReadWritePaths=") {
+		t.Errorf("frontend unit should remain read-only without ReadWritePaths, got:\n%s", string(frontendRaw))
 	}
 
 	// Second sync must be strictly idempotent (all unchanged)

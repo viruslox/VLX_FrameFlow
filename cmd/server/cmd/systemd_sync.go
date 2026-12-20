@@ -33,12 +33,14 @@ Group=%s
 WorkingDirectory=%s
 Environment="FRAMEFLOW_ROLE=SERVER"
 Environment="VLXsuite_DIR=%s"
+Environment="GIN_MODE=release"
 ExecStart=%s/bin/VLX_FrameFlow_SRV api start
 Restart=always
 RestartSec=3
 
-# Systemd sandboxing (read-only pure Go API relay profile)
+# Systemd sandboxing (hardened pure Go API relay profile)
 ProtectSystem=strict
+ReadWritePaths=%s/var %s/etc
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
@@ -65,7 +67,7 @@ SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target
-`, targetUser, targetUser, suiteDir, suiteDir, suiteDir)
+`, targetUser, targetUser, suiteDir, suiteDir, suiteDir, suiteDir, suiteDir)
 }
 
 // GenerateServerFrontendSystemdUnit renders the hardened pure-Go systemd unit
@@ -88,6 +90,7 @@ User=%s
 Group=%s
 WorkingDirectory=%s
 Environment="VLXsuite_DIR=%s"
+Environment="GIN_MODE=release"
 ExecStart=%s/bin/vlx_frontend %s/etc/frontend.settings
 Restart=always
 RestartSec=3
@@ -319,6 +322,24 @@ func syncServerSystemdUnitsLive() {
 		_ = os.Chmod("/etc/shadowsocks-libev", 0750)
 		_ = os.Chmod("/etc/shadowsocks-libev/mptcp.json", 0640)
 		_, _ = sysutils.RunCommand(10*time.Second, "chown", fmt.Sprintf("root:%s", targetUser), "/etc/shadowsocks-libev", "/etc/shadowsocks-libev/mptcp.json")
+	}
+
+	// Ensure /etc/mlvpn and mlvpn_updown.sh are owned by root:root (required by mlvpn privsep
+	// under hardened systemd units without sudo) if MLVPN is present on the server.
+	if _, err := os.Stat("/etc/mlvpn"); err == nil {
+		_ = os.Chmod("/etc/mlvpn", 0750)
+		chownTargets := []string{"root:root", "/etc/mlvpn"}
+		if _, err := os.Stat("/etc/mlvpn/mlvpn_updown.sh"); err == nil {
+			_ = os.Chmod("/etc/mlvpn/mlvpn_updown.sh", 0700)
+			chownTargets = append(chownTargets, "/etc/mlvpn/mlvpn_updown.sh")
+		}
+		if matches, err := filepath.Glob("/etc/mlvpn/mlvpn*.conf"); err == nil {
+			for _, m := range matches {
+				_ = os.Chmod(m, 0600)
+				chownTargets = append(chownTargets, m)
+			}
+		}
+		_, _ = sysutils.RunCommand(10*time.Second, "chown", chownTargets...)
 	}
 
 	if anyChanged {

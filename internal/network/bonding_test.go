@@ -86,9 +86,9 @@ func TestGenerateMlvpnService_Server(t *testing.T) {
 		"ExecStart=/usr/local/sbin/mlvpn -u frameflow -c /etc/mlvpn/mlvpn.conf",
 		"NoNewPrivileges=true",
 		"ProtectSystem=strict",
-		"ProtectHome=true",
+		"ProtectHome=read-only",
 		"PrivateTmp=true",
-		"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_SYS_CHROOT",
+		"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_SYS_CHROOT CAP_DAC_READ_SEARCH",
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("server MLVPN unit missing %q:\n%s", want, content)
@@ -110,8 +110,15 @@ func TestGenerateMlvpnServerTemplateAndMptcpHardening(t *testing.T) {
 	if strings.Contains(s, "/usr/bin/sudo") {
 		t.Errorf("templated server MLVPN unit must not invoke /usr/bin/sudo:\n%s", s)
 	}
-	if !strings.Contains(s, "NoNewPrivileges=true") || !strings.Contains(s, "ProtectSystem=strict") {
-		t.Errorf("templated server MLVPN unit missing sandboxing:\n%s", s)
+	for _, want := range []string{
+		"NoNewPrivileges=true",
+		"ProtectSystem=strict",
+		"ProtectHome=read-only",
+		"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_SYS_CHROOT CAP_DAC_READ_SEARCH",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("templated server MLVPN unit missing %q:\n%s", want, s)
+		}
 	}
 
 	mptcpUnit := GenerateMptcpServerService("frameflow")
