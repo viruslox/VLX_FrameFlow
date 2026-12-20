@@ -54,6 +54,11 @@ func main() {
 		log.Fatalf("Failed to parse backend URL: %v", err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	origDirector := proxy.Director
+	proxy.Director = func(r *http.Request) {
+		origDirector(r)
+		r.Host = targetURL.Host
+	}
 	tlsCfg, err := security.BuildClientTLSConfig(cfg.CACrt, cfg.ClientCrt, cfg.ClientKey)
 	if err != nil {
 		log.Fatalf("Failed to build backend TLS config: %v", err)
@@ -98,6 +103,9 @@ func (d *dispatcher) handle(c *gin.Context) {
 
 		switch {
 		case rest == "/config":
+			if !d.requireBrowserAuth(c) {
+				return
+			}
 			c.JSON(http.StatusOK, gin.H{"use_relay": false})
 
 		case rest == "/ws":
@@ -138,6 +146,15 @@ func (d *dispatcher) handle(c *gin.Context) {
 		return
 	}
 
+	// WebSocket upgrades carry single-use SBC tickets rather than browser Basic Auth.
+	// Every other route (including peer existence checks and /config) requires browser auth
+	// first so unauthenticated callers cannot enumerate configured peer names.
+	if rest != "/ws" {
+		if !d.requireBrowserAuth(c) {
+			return
+		}
+	}
+
 	// The name must be a configured client. Validating here lets us reject
 	// unknown clients cleanly instead of serving a control panel that would
 	// then 404 on every API call.
@@ -171,23 +188,23 @@ func (d *dispatcher) handle(c *gin.Context) {
 		d.proxy.ServeHTTP(c.Writer, c.Request)
 
 	case strings.HasPrefix(rest, "/api/"):
-		if !d.requireBrowserAuth(c) {
-			return
-		}
 		c.Request.Header.Set("Authorization", d.backendAuth)
 		c.Request.URL.Path = rewriteAPIByName(rest, name)
 		d.proxy.ServeHTTP(c.Writer, c.Request)
 
 	default:
-		if !d.requireBrowserAuth(c) {
-			return
-		}
 		ui.ServeSPA(c, rest)
 	}
 }
 
 // requireBrowserAuth enforces the frontend BasicAuth for browser-facing routes.
+// Fails closed if auth credentials are empty in configuration.
 func (d *dispatcher) requireBrowserAuth(c *gin.Context) bool {
+	if d.cfg.AuthUser == "" || d.cfg.AuthPass == "" {
+		c.Header("WWW-Authenticate", `Basic realm="VLX FrameFlow"`)
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return false
+	}
 	u, p, ok := c.Request.BasicAuth()
 	userOK := subtle.ConstantTimeCompare([]byte(u), []byte(d.cfg.AuthUser)) == 1
 	passOK := subtle.ConstantTimeCompare([]byte(p), []byte(d.cfg.AuthPass)) == 1

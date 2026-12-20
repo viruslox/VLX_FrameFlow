@@ -15,6 +15,8 @@ import (
 type WSHub struct {
 	clients   map[*websocket.Conn]bool
 	broadcast chan []byte
+	stop      chan struct{}
+	stopOnce  sync.Once
 	mutex     sync.Mutex
 	upgrader  websocket.Upgrader
 }
@@ -63,24 +65,42 @@ func NewWSHub(allowedOrigins []string) *WSHub {
 	return &WSHub{
 		clients:   make(map[*websocket.Conn]bool),
 		broadcast: make(chan []byte, 64),
+		stop:      make(chan struct{}),
 		upgrader:  upgrader,
 	}
 }
 
-func (h *WSHub) Run() {
-	for {
-		message := <-h.broadcast
+// Stop shuts down the WSHub broadcast loop and closes all connected clients.
+func (h *WSHub) Stop() {
+	h.stopOnce.Do(func() {
+		close(h.stop)
 		h.mutex.Lock()
 		for client := range h.clients {
-			_ = client.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			err := client.WriteMessage(websocket.TextMessage, message)
-			if err != nil {
-				log.Printf("websocket error: %v", err)
-				client.Close()
-				delete(h.clients, client)
-			}
+			_ = client.Close()
+			delete(h.clients, client)
 		}
 		h.mutex.Unlock()
+	})
+}
+
+func (h *WSHub) Run() {
+	for {
+		select {
+		case <-h.stop:
+			return
+		case message := <-h.broadcast:
+			h.mutex.Lock()
+			for client := range h.clients {
+				_ = client.SetWriteDeadline(time.Now().Add(2 * time.Second))
+				err := client.WriteMessage(websocket.TextMessage, message)
+				if err != nil {
+					log.Printf("websocket error: %v", err)
+					client.Close()
+					delete(h.clients, client)
+				}
+			}
+			h.mutex.Unlock()
+		}
 	}
 }
 
@@ -115,6 +135,9 @@ func (h *WSHub) HandleWebSocket(c *gin.Context, tm *TicketManager) {
 		h.mutex.Unlock()
 		conn.Close()
 	}()
+
+	// Cap inbound frames to prevent memory exhaustion on telemetry-only sockets.
+	conn.SetReadLimit(4096)
 
 	// Keep connection alive and read messages (even if ignored)
 	for {
