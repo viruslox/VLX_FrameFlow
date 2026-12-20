@@ -364,12 +364,42 @@ func RunDoctor(opts Options, role Role, serviceUser string, isUpdate bool) []Fin
 			}
 		}
 
-		// Systemd unit drift check (server core units)
+		// Systemd unit drift check (server core + already-installed bonding units)
 		checkUnitDrift(&findings, filepath.Join(opts.SystemdDir, "frameflow-backend.service"),
 			GenerateServerBackendSystemdUnit(opts.BaseDir, effUser))
 		if _, err := os.Stat(filepath.Join(opts.SystemdDir, "frameflow-frontend.service")); err == nil {
 			checkUnitDrift(&findings, filepath.Join(opts.SystemdDir, "frameflow-frontend.service"),
 				GenerateServerFrontendSystemdUnit(opts.BaseDir, effUser))
+		}
+		if _, err := os.Stat(filepath.Join(opts.SystemdDir, "frameflow-mptcp-proxy.service")); err == nil {
+			checkUnitDrift(&findings, filepath.Join(opts.SystemdDir, "frameflow-mptcp-proxy.service"),
+				network.GenerateMptcpServerService(effUser))
+		}
+		mlvpnBin, _ := exec.LookPath("mlvpn")
+		if mlvpnBin == "" {
+			mlvpnBin = "/usr/local/sbin/mlvpn"
+		}
+		if mlvpnPath := filepath.Join(opts.SystemdDir, "frameflow-mlvpn.service"); func() bool { _, e := os.Stat(mlvpnPath); return e == nil }() {
+			if tmpDir, tdErr := os.MkdirTemp("", "vlx-doc-*"); tdErr == nil {
+				tmpUnit := filepath.Join(tmpDir, "frameflow-mlvpn.service")
+				if genErr := network.GenerateMlvpnService(tmpUnit, mlvpnBin, effUser, "/etc/mlvpn/mlvpn.conf", "SERVER"); genErr == nil {
+					if expected, rErr := os.ReadFile(tmpUnit); rErr == nil {
+						checkUnitDrift(&findings, mlvpnPath, string(expected))
+					}
+				}
+				_ = os.RemoveAll(tmpDir)
+			}
+		}
+		if mlvpnTmplPath := filepath.Join(opts.SystemdDir, "frameflow-mlvpn@.service"); func() bool { _, e := os.Stat(mlvpnTmplPath); return e == nil }() {
+			if tmpDir, tdErr := os.MkdirTemp("", "vlx-doc-*"); tdErr == nil {
+				tmpUnit := filepath.Join(tmpDir, "frameflow-mlvpn@.service")
+				if genErr := network.GenerateMlvpnServerServiceTemplate(tmpUnit, mlvpnBin, effUser); genErr == nil {
+					if expected, rErr := os.ReadFile(tmpUnit); rErr == nil {
+						checkUnitDrift(&findings, mlvpnTmplPath, string(expected))
+					}
+				}
+				_ = os.RemoveAll(tmpDir)
+			}
 		}
 	}
 
@@ -558,6 +588,9 @@ func Run(opts Options) error {
 	role := opts.Role
 	if role == RoleUnknown {
 		role = detectedRole
+	} else if detectedRole != RoleUnknown && role != detectedRole {
+		fmt.Printf("[WARN] Explicit --role %s overrides detected existing installation role (%s)!\n",
+			strings.ToUpper(string(role)), strings.ToUpper(string(detectedRole)))
 	}
 	if role == RoleUnknown {
 		if opts.CheckOnly || opts.AutoYes {
@@ -630,7 +663,7 @@ func Run(opts Options) error {
 
 	// Stage 4: Atomic install/update
 	fmt.Println("\n--- Installing / Updating Files ---")
-	selectedUser, err := sysutils.InstallFromDir(opts.SourceDir, isServer, existingUser, opts.AutoYes)
+	selectedUser, err := sysutils.InstallFromDir(opts.SourceDir, opts.BaseDir, isServer, existingUser, opts.AutoYes)
 	if err != nil {
 		return err
 	}

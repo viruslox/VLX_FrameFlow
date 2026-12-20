@@ -75,6 +75,7 @@ func TestRunDoctor_FrameFlowServer_DetectsPeersDupKeysBindsAndDrift(t *testing.T
 `
 	_ = os.WriteFile(filepath.Join(etcDir, "peers.yaml"), []byte(peersYAML), 0644)
 	_ = os.WriteFile(filepath.Join(systemdDir, "frameflow-backend.service"), []byte("[Service]\nUser=frameflow\n"), 0644)
+	_ = os.WriteFile(filepath.Join(systemdDir, "frameflow-mptcp-proxy.service"), []byte("[Service]\nUser=root\n"), 0644)
 
 	findings := RunDoctor(Options{
 		Role:       RoleServer,
@@ -97,7 +98,8 @@ func TestRunDoctor_FrameFlowServer_DetectsPeersDupKeysBindsAndDrift(t *testing.T
 		"SERVER frontend.settings binds to 0.0.0.0",
 		"world-readable",
 		"share the same MLVPN key",
-		"differs from hardened template",
+		"frameflow-backend.service differs from hardened template",
+		"frameflow-mptcp-proxy.service differs from hardened template",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected doctor findings to contain %q, got:\n%s", want, joined)

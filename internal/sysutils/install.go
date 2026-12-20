@@ -156,11 +156,13 @@ func mergeKeyValueContent(templateStr, targetStr string) string {
 }
 
 // writeFileAtomic writes data to path via a sibling temp file + atomic rename,
-// preserving existing file permissions when the destination already exists.
+// tightening overly permissive modes down to defaultPerm when upgrading existing files.
 func writeFileAtomic(path string, data []byte, defaultPerm os.FileMode) error {
 	perm := defaultPerm
 	if info, err := os.Stat(path); err == nil {
-		perm = info.Mode().Perm()
+		if narrowed := info.Mode().Perm() & defaultPerm; narrowed != 0 {
+			perm = narrowed
+		}
 	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".vlx-cfg-*")
@@ -366,9 +368,19 @@ func ResolveArchBinary(sourceDir, baseName string) (string, bool) {
 }
 
 // InstallFromDir installs/updates VLX_FrameFlow binaries, PKI, configs, service user,
-// permissions, and MediaMTX from sourceDir for either the SERVER or CLIENT role.
-// When presetUser is non-empty, it is reused without prompting. Returns the resolved user.
-func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes bool) (string, error) {
+// permissions, and MediaMTX from sourceDir into baseDir (default /opt/VLX_FrameFlow)
+// for either the SERVER or CLIENT role. When presetUser is non-empty, it is reused
+// without prompting. Returns the resolved user.
+func InstallFromDir(sourceDir, baseDir string, isServer bool, presetUser string, autoYes bool) (string, error) {
+	if baseDir == "" {
+		baseDir = "/opt/VLX_FrameFlow"
+	}
+	targetBinDir := filepath.Join(baseDir, "bin")
+	targetConfigDir := filepath.Join(baseDir, "etc")
+	targetVarDir := filepath.Join(baseDir, "var")
+	targetCertsDir := filepath.Join(baseDir, "certs")
+	targetPKIDir := filepath.Join(baseDir, "pki")
+
 	mainBinName := "VLX_FrameFlow"
 	if isServer {
 		mainBinName = "VLX_FrameFlow_SRV"
@@ -380,52 +392,48 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 	}
 
 	// Create directories
-	if err := os.MkdirAll(installTargetDir, 0755); err != nil {
+	if err := os.MkdirAll(targetBinDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create bin dir: %w", err)
 	}
-	if err := os.MkdirAll(installConfigDir, 0750); err != nil {
+	if err := os.MkdirAll(targetConfigDir, 0750); err != nil {
 		return "", fmt.Errorf("failed to create etc dir: %w", err)
 	}
-	_ = os.Chmod(installConfigDir, 0750)
+	_ = os.Chmod(targetConfigDir, 0750)
 
-	installVarDir := filepath.Join(filepath.Dir(installTargetDir), "var")
-	if err := os.MkdirAll(installVarDir, 0750); err != nil {
+	if err := os.MkdirAll(targetVarDir, 0750); err != nil {
 		return "", fmt.Errorf("failed to create var dir: %w", err)
 	}
-	_ = os.Chmod(installVarDir, 0750)
+	_ = os.Chmod(targetVarDir, 0750)
 
 	// certs/ stays 0755 so Apache (www-data) can read the public ca.crt for mTLS;
 	// private keys (*.key) inside certs/ are strictly 0600.
-	suiteRoot := filepath.Dir(installTargetDir)
-	installCertsDir := filepath.Join(suiteRoot, "certs")
-	if err := os.MkdirAll(installCertsDir, 0755); err != nil {
+	if err := os.MkdirAll(targetCertsDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create certs dir: %w", err)
 	}
-	installPKIDir := filepath.Join(suiteRoot, "pki")
 
 	if isServer {
 		// Server owns the hierarchical Root CA in PKI_SwissKnife layout (pki/) and
 		// publishes public ca.crt + SAN-enabled server.crt + frontend01.crt to certs/.
 		// Strictly idempotent: existing Root CA / certs on upgrades are imported & preserved.
-		res, err := security.BootstrapServerPKI(installPKIDir, installCertsDir, nil, []string{"10.1.10.1"}, false)
+		res, err := security.BootstrapServerPKI(targetPKIDir, targetCertsDir, nil, []string{"10.1.10.1"}, false)
 		if err != nil {
 			Info("Warning: Failed to bootstrap Server PKI: %v", err)
 		} else {
-			Info("Server PKI ready (RootCA=%s, Server=%s, Frontend=%s) in %s", res.RootCAStatus, res.ServerStatus, res.FrontendStatus, installPKIDir)
+			Info("Server PKI ready (RootCA=%s, Server=%s, Frontend=%s) in %s", res.RootCAStatus, res.ServerStatus, res.FrontendStatus, targetPKIDir)
 		}
 	} else {
 		// SBC client fallback: preserve any server-provisioned Intermediate CA bundle in certs/;
 		// only bootstrap a self-signed local CA when certs/ca.crt is absent.
-		caCertPath := filepath.Join(installCertsDir, "ca.crt")
-		caKeyPath := filepath.Join(installCertsDir, "ca.key")
+		caCertPath := filepath.Join(targetCertsDir, "ca.crt")
+		caKeyPath := filepath.Join(targetCertsDir, "ca.key")
 		if err := security.EnsureLocalCA(caCertPath, caKeyPath); err != nil {
 			Info("Warning: Failed to ensure local CA: %v", err)
 		} else {
 			caCertPEM, errCert := os.ReadFile(caCertPath)
 			caKeyPEM, errKey := os.ReadFile(caKeyPath)
 			if errCert == nil && errKey == nil {
-				serverCertPath := filepath.Join(installCertsDir, "server.crt")
-				serverKeyPath := filepath.Join(installCertsDir, "server.key")
+				serverCertPath := filepath.Join(targetCertsDir, "server.crt")
+				serverKeyPath := filepath.Join(targetCertsDir, "server.key")
 				if _, err := os.Stat(serverCertPath); os.IsNotExist(err) {
 					srvCert, srvKey, err := security.GenerateServerCert(caCertPEM, caKeyPEM)
 					if err == nil {
@@ -434,8 +442,8 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 					}
 				}
 
-				clientCertPath := filepath.Join(installCertsDir, "frontend01.crt")
-				clientKeyPath := filepath.Join(installCertsDir, "frontend01.key")
+				clientCertPath := filepath.Join(targetCertsDir, "frontend01.crt")
+				clientKeyPath := filepath.Join(targetCertsDir, "frontend01.key")
 				if _, err := os.Stat(clientCertPath); os.IsNotExist(err) {
 					cliCert, cliKey, err := security.GenerateClientCert(caCertPEM, caKeyPEM, "frontend01")
 					if err == nil {
@@ -444,12 +452,12 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 					}
 				}
 			}
-			Info("Tip: To join the Server hierarchical PKI, generate a peer Intermediate CA bundle on the server via 'VLX_FrameFlow_SRV pki issue-peer <name>' and copy it to %s.", installCertsDir)
+			Info("Tip: To join the Server hierarchical PKI, generate a peer Intermediate CA bundle on the server via 'VLX_FrameFlow_SRV pki issue-peer <name>' and copy it to %s.", targetCertsDir)
 		}
 	}
 
 	// Install main binary atomically
-	targetPath := filepath.Join(installTargetDir, mainBinName)
+	targetPath := filepath.Join(targetBinDir, mainBinName)
 	if err := copyFile(mainSrc, targetPath, 0755); err != nil {
 		return "", fmt.Errorf("failed to copy main binary: %w", err)
 	}
@@ -457,7 +465,7 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 
 	// Install frontend binary if built
 	if feSrc, feOK := ResolveArchBinary(sourceDir, "vlx_frontend"); feOK {
-		feTgt := filepath.Join(installTargetDir, "vlx_frontend")
+		feTgt := filepath.Join(targetBinDir, "vlx_frontend")
 		if err := copyFile(feSrc, feTgt, 0755); err == nil {
 			Info("Frontend binary installed to %s (from %s)", feTgt, feSrc)
 		}
@@ -475,10 +483,10 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 			var userTemplate, userTarget string
 			if isServer {
 				userTemplate = filepath.Join(searchPath, "frameflow_srv.settings.template")
-				userTarget = filepath.Join(installConfigDir, "frameflow.settings")
+				userTarget = filepath.Join(targetConfigDir, "frameflow.settings")
 			} else {
 				userTemplate = filepath.Join(searchPath, "frameflow.settings.template")
-				userTarget = filepath.Join(installConfigDir, "frameflow.settings")
+				userTarget = filepath.Join(targetConfigDir, "frameflow.settings")
 			}
 
 			if _, err := os.Stat(userTemplate); err == nil {
@@ -492,7 +500,7 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 			}
 
 			frontendTemplate := filepath.Join(searchPath, "frontend.settings.template")
-			frontendTarget := filepath.Join(installConfigDir, "frontend.settings")
+			frontendTarget := filepath.Join(targetConfigDir, "frontend.settings")
 			if _, err := os.Stat(frontendTemplate); err == nil {
 				if _, err := os.Stat(frontendTarget); os.IsNotExist(err) {
 					if isServer {
@@ -516,7 +524,7 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 			} else {
 				mtxConfig = filepath.Join(searchPath, "mediamtx_client.settings.template")
 			}
-			mtxTarget := filepath.Join(installConfigDir, "mediamtx.settings")
+			mtxTarget := filepath.Join(targetConfigDir, "mediamtx.settings")
 			if _, err := os.Stat(mtxConfig); err == nil {
 				if _, err := os.Stat(mtxTarget); os.IsNotExist(err) {
 					_ = copyFile(mtxConfig, mtxTarget, 0600)
@@ -528,7 +536,7 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 			}
 
 			peersTemplate := filepath.Join(searchPath, "peers.yaml.template")
-			peersTarget := filepath.Join(installConfigDir, "peers.yaml")
+			peersTarget := filepath.Join(targetConfigDir, "peers.yaml")
 			if _, err := os.Stat(peersTemplate); err == nil {
 				if _, err := os.Stat(peersTarget); os.IsNotExist(err) {
 					_ = copyFile(peersTemplate, peersTarget, 0640)
@@ -543,7 +551,7 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 
 	// Append or create profile path injection
 	if profileScriptPath == "/etc/profile.d/vlx_frameflow.sh" || filepath.Base(profileScriptPath) == "vlx_frameflow.sh" {
-		profileContent := fmt.Sprintf("export PATH=$PATH:%s\n", installTargetDir)
+		profileContent := fmt.Sprintf("export PATH=$PATH:%s\n", targetBinDir)
 		if err := os.WriteFile(profileScriptPath, []byte(profileContent), 0644); err == nil {
 			Info("Injected PATH into %s", profileScriptPath)
 		} else {
@@ -590,7 +598,7 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 	}
 
 	// Only set FRAMEFLOW_USER in frameflow.settings if it is currently empty or still at default "frameflow"
-	settingsPath := filepath.Join(installConfigDir, "frameflow.settings")
+	settingsPath := filepath.Join(targetConfigDir, "frameflow.settings")
 	if _, err := os.Stat(settingsPath); err == nil {
 		if settingsContent, err := os.ReadFile(settingsPath); err == nil {
 			var newLines []string
@@ -618,23 +626,23 @@ func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes 
 		}
 
 		Info("Installing/configuring PKI_SwissKnife in ~%s/Projects/PKI_SwissKnife...", selectedUser)
-		if err := security.InstallPKISwissKnife("", installPKIDir, selectedUser); err != nil {
+		if err := security.InstallPKISwissKnife("", targetPKIDir, selectedUser); err != nil {
 			Info("Warning: PKI_SwissKnife setup skipped or incomplete (offline/git unavailable?): %v — run 'VLX_FrameFlow_SRV pki install' later.", err)
 		} else {
 			toolPath, _ := security.ResolvePKISwissKnifeDir(selectedUser)
-			Info("PKI_SwissKnife configured at %s (workspace: %s)", toolPath, installPKIDir)
+			Info("PKI_SwissKnife configured at %s (workspace: %s)", toolPath, targetPKIDir)
 		}
 	}
 
-	if _, err := RunCommand(10*time.Second, "chown", "-Rf", fmt.Sprintf("%s:%s", selectedUser, selectedUser), "/opt/VLX_FrameFlow/"); err != nil {
-		Info("Warning: Failed to set ownership for /opt/VLX_FrameFlow/: %v", err)
+	if _, err := RunCommand(10*time.Second, "chown", "-Rf", fmt.Sprintf("%s:%s", selectedUser, selectedUser), baseDir); err != nil {
+		Info("Warning: Failed to set ownership for %s: %v", baseDir, err)
 	}
 	// Security: keep bin/ and installed binaries root-owned (0755) so the unprivileged
 	// service user (which has NOPASSWD sudo for VLX_FrameFlow on SBC) cannot overwrite them.
-	if _, binErr := RunCommand(10*time.Second, "chown", "-R", "root:root", installTargetDir); binErr != nil {
-		Info("Warning: Failed to lock root ownership on %s: %v", installTargetDir, binErr)
+	if _, binErr := RunCommand(10*time.Second, "chown", "-R", "root:root", targetBinDir); binErr != nil {
+		Info("Warning: Failed to lock root ownership on %s: %v", targetBinDir, binErr)
 	}
-	_ = os.Chmod(installTargetDir, 0755)
+	_ = os.Chmod(targetBinDir, 0755)
 
 	Info("Calling mediamtx installer...")
 	if isServer {
