@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/subtle"
 	"crypto/tls"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"os"
@@ -17,8 +19,12 @@ import (
 )
 
 type API struct {
-	ticketManager *TicketManager
-	relayClient   *http.Client
+	ticketManager    *TicketManager
+	relayClient      *http.Client
+	accounts         map[string]string
+	relayClientHost  string
+	relayClientPort  string
+	relayDefaultAuth string
 }
 
 func NewAPI(tm *TicketManager) *API {
@@ -28,6 +34,60 @@ func NewAPI(tm *TicketManager) *API {
 	return &API{
 		ticketManager: tm,
 		relayClient:   &http.Client{Transport: tr},
+	}
+}
+
+// SetAccounts configures HTTP Basic Auth credentials enforced on Client API /api/*
+// routes (loaded from bkend_userX/bkend_passX in frameflow.settings).
+func (a *API) SetAccounts(accounts map[string]string) {
+	if len(accounts) == 0 {
+		a.accounts = nil
+		return
+	}
+	cp := make(map[string]string, len(accounts))
+	for u, p := range accounts {
+		cp[u] = p
+	}
+	a.accounts = cp
+}
+
+// SetRelayTarget caches the default remote SBC host and port so the Server relay
+// does not re-open and parse frameflow.settings from disk on every HTTP request.
+func (a *API) SetRelayTarget(host, port string) {
+	a.relayClientHost = host
+	a.relayClientPort = port
+}
+
+// SetRelayDefaultAuth configures an optional Basic Auth credential injected by the
+// Server relay when a local caller (e.g. ChatBridge webhook on 127.0.0.1) omits an
+// Authorization header. Callers that already provide Authorization are forwarded untouched.
+func (a *API) SetRelayDefaultAuth(user, pass string) {
+	if user == "" {
+		a.relayDefaultAuth = ""
+		return
+	}
+	a.relayDefaultAuth = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+}
+
+func (a *API) requireBasicAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if len(a.accounts) == 0 {
+			c.Next()
+			return
+		}
+		u, p, ok := c.Request.BasicAuth()
+		if ok {
+			for expectedUser, expectedPass := range a.accounts {
+				uOK := subtle.ConstantTimeCompare([]byte(u), []byte(expectedUser)) == 1
+				pOK := subtle.ConstantTimeCompare([]byte(p), []byte(expectedPass)) == 1
+				if uOK && pOK {
+					c.Next()
+					return
+				}
+			}
+		}
+		c.Header("WWW-Authenticate", `Basic realm="VLX FrameFlow API"`)
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 	}
 }
 
@@ -65,7 +125,11 @@ func (a *API) RegisterRoutes(r *gin.Engine, isServer bool) {
 		return
 	}
 
-	// CLIENT: full local API acting on this device.
+	// CLIENT: full local API acting on this device, protected by Basic Auth
+	// whenever bkend_userX/bkend_passX accounts are configured.
+	if len(a.accounts) > 0 {
+		api.Use(a.requireBasicAuth())
+	}
 
 	// WebSocket Auth Ticket
 	api.GET("/ws/ticket", a.handleWSTicket)
@@ -137,21 +201,25 @@ type CameramanRequest struct {
 	Slot   string `json:"slot"`   // two-digit NN path slot; addresses start/stop/status
 }
 
-func (a *API) handleRelay(c *gin.Context) {
-	// Resolve the *remote* Client API endpoint on the far side of the MLVPN
-	// tunnel. This is deliberately separate from the Server's own BindPort
-	// (where this relay listens locally); conflating them breaks any setup
-	// where the two ports differ.
-	backendCfg := config.LoadBackendConfig("")
-	clientHost := backendCfg.RelayClientHost
+func (a *API) resolveRelayTarget() (string, string) {
+	clientHost := a.relayClientHost
+	clientPort := a.relayClientPort
+	if clientHost == "" && clientPort == "" {
+		backendCfg := config.LoadBackendConfig("")
+		clientHost = backendCfg.RelayClientHost
+		clientPort = backendCfg.RelayClientPort
+	}
 	if clientHost == "" {
 		clientHost = "10.1.10.2"
 	}
-	clientPort := backendCfg.RelayClientPort
 	if clientPort == "" {
 		clientPort = "9090"
 	}
+	return clientHost, clientPort
+}
 
+func (a *API) handleRelay(c *gin.Context) {
+	clientHost, clientPort := a.resolveRelayTarget()
 	a.relayTo(c, clientHost, clientPort, c.Param("path"))
 }
 
@@ -159,15 +227,11 @@ func (a *API) handleRelay(c *gin.Context) {
 // resolving it to its in-tunnel client host via the peer registry. The client
 // API port is shared across peers (RelayClientPort).
 func (a *API) handleRelayPeer(c *gin.Context) {
-	backendCfg := config.LoadBackendConfig("")
-	clientHost, err := ResolvePeerClientHostByID(c.Param("id"), backendCfg.RelayClientHost)
+	fallbackHost, clientPort := a.resolveRelayTarget()
+	clientHost, err := ResolvePeerClientHostByID(c.Param("id"), fallbackHost)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
-	}
-	clientPort := backendCfg.RelayClientPort
-	if clientPort == "" {
-		clientPort = "9090"
 	}
 
 	a.relayTo(c, clientHost, clientPort, c.Param("path"))
@@ -195,6 +259,9 @@ func (a *API) relayTo(c *gin.Context, clientHost, clientPort, path string) {
 		for _, value := range values {
 			req.Header.Add(name, value)
 		}
+	}
+	if req.Header.Get("Authorization") == "" && a.relayDefaultAuth != "" {
+		req.Header.Set("Authorization", a.relayDefaultAuth)
 	}
 
 	// Forward the request

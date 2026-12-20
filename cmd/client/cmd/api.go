@@ -87,8 +87,8 @@ var apiStartCmd = &cobra.Command{
 
 		sysutils.Info("TLS certificates loaded successfully")
 
-		// Load TLS certificates and initialize the WSHub
-		wsHub := api.NewWSHub([]string{"*"})
+		// Load TLS certificates and initialize the WSHub with configured AllowedOrigins
+		wsHub := api.NewWSHub(backendCfg.AllowedOrigins)
 		go wsHub.Run()
 		telemetry.StartWorkers(wsHub.Broadcast)
 
@@ -116,7 +116,8 @@ var apiStartCmd = &cobra.Command{
 
 		tm := api.NewTicketManager()
 		apiHandlers := api.NewAPI(tm)
-		apiHandlers.RegisterRoutes(r, false) // CLIENT: full local routes
+		apiHandlers.SetAccounts(backendCfg.Accounts)
+		apiHandlers.RegisterRoutes(r, false) // CLIENT: full local routes (BasicAuth enforced)
 
 		// Initialize cameraman SQLite database and auto-resume previously running slots
 		cameraman.InitAndResume()

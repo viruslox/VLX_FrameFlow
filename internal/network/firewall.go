@@ -45,6 +45,8 @@ func ConfigureFirewall(role string) error {
 		sysutils.RunCommand(10*time.Second, "ufw", "allow", "547/udp")
 		sysutils.RunCommand(10*time.Second, "ufw", "allow", "53")
 		sysutils.RunCommand(10*time.Second, "ufw", "allow", "67/udp")
+		// Allow Server Relay -> SBC Client API over the encrypted MLVPN tunnel (prevents 502 TCP blackhole)
+		sysutils.RunCommand(10*time.Second, "ufw", "allow", "in", "on", "mlvpn0", "to", "any", "port", "9090", "proto", "tcp")
 	} else {
 		sysutils.RunCommand(10*time.Second, "ufw", "allow", "22/tcp")
 	}

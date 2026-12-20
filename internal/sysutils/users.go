@@ -283,7 +283,7 @@ func SetupSudoUser(username, sudoersDir string) error {
 	}
 
 	// Based on bash output
-	content := fmt.Sprintf(`%s ALL=(ALL) NOPASSWD: %s/bin/VLX_FrameFlow, /usr/local/sbin/mlvpn, /usr/sbin/ip, /usr/bin/systemctl restart systemd-networkd.service, /usr/bin/systemctl restart systemd-resolved.service`, username, vlxSuiteDir)
+	content := fmt.Sprintf("%s ALL=(ALL) NOPASSWD: %s/bin/VLX_FrameFlow, /usr/local/sbin/mlvpn, /usr/sbin/ip, /usr/bin/systemctl restart systemd-networkd.service, /usr/bin/systemctl restart systemd-resolved.service\n", username, vlxSuiteDir)
 
 	err := os.WriteFile(sudoFile, []byte(content), 0440)
 	if err != nil {

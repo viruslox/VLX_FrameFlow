@@ -51,6 +51,15 @@ var apiStartCmd = &cobra.Command{
 
 		tm := api.NewTicketManager()
 		apiHandlers := api.NewAPI(tm)
+		apiHandlers.SetRelayTarget(backendCfg.RelayClientHost, backendCfg.RelayClientPort)
+		if backendCfg.RelayAuthUser != "" {
+			apiHandlers.SetRelayDefaultAuth(backendCfg.RelayAuthUser, backendCfg.RelayAuthPass)
+		} else if len(backendCfg.Accounts) > 0 {
+			for u, p := range backendCfg.Accounts {
+				apiHandlers.SetRelayDefaultAuth(u, p)
+				break
+			}
+		}
 		if relayTLS != nil {
 			apiHandlers.SetRelayTLSConfig(relayTLS)
 		}

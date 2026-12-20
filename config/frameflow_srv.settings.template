@@ -45,3 +45,8 @@ ca_crt=""
 # MLVPN IP or API port differs from the standard 10.1.10.2:9090.
 relay_client_host="10.1.10.2"
 relay_client_port="9090"
+# Optional default BasicAuth credentials injected by the Server relay when local
+# callers (e.g. ChatBridge webhooks on 127.0.0.1) do not send an Authorization header.
+# Must match a bkend_userX/bkend_passX pair configured on the SBC Client API.
+relay_auth_user=""
+relay_auth_pass=""

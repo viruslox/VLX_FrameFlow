@@ -609,6 +609,12 @@ func InstallBinary(isServer bool) error {
 	if err != nil {
 		Info("Warning: Failed to set ownership for /opt/VLX_FrameFlow/: %v", err)
 	}
+	// Security: keep bin/ and installed binaries root-owned (0755) so the unprivileged
+	// service user (which has NOPASSWD sudo for VLX_FrameFlow on SBC) cannot overwrite them.
+	if _, binErr := RunCommand(10*time.Second, "chown", "-R", "root:root", installTargetDir); binErr != nil {
+		Info("Warning: Failed to lock root ownership on %s: %v", installTargetDir, binErr)
+	}
+	_ = os.Chmod(installTargetDir, 0755)
 
 	Info("Calling mediamtx installer...")
 

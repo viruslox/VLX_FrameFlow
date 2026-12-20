@@ -182,6 +182,11 @@ type BackendConfig struct {
 	// relay listens locally. Defaults target the standard MLVPN client.
 	RelayClientHost string
 	RelayClientPort string
+	// Optional default BasicAuth credentials injected by the Server relay when
+	// local callers (e.g. ChatBridge webhooks on 127.0.0.1) omit an Authorization
+	// header, preserving compatibility while the SBC Client API enforces BasicAuth.
+	RelayAuthUser string
+	RelayAuthPass string
 }
 
 func LoadBackendConfig(customPath string) *BackendConfig {
@@ -268,6 +273,10 @@ func LoadBackendConfig(customPath string) *BackendConfig {
 					config.RelayClientHost = value
 				} else if key == "relay_client_port" {
 					config.RelayClientPort = value
+				} else if key == "relay_auth_user" {
+					config.RelayAuthUser = value
+				} else if key == "relay_auth_pass" {
+					config.RelayAuthPass = value
 				}
 			}
 		}
@@ -314,6 +323,12 @@ func LoadBackendConfig(customPath string) *BackendConfig {
 	}
 	if envRelayPort := os.Getenv("relay_client_port"); envRelayPort != "" {
 		config.RelayClientPort = envRelayPort
+	}
+	if envRelayUser := os.Getenv("relay_auth_user"); envRelayUser != "" {
+		config.RelayAuthUser = envRelayUser
+	}
+	if envRelayPass := os.Getenv("relay_auth_pass"); envRelayPass != "" {
+		config.RelayAuthPass = envRelayPass
 	}
 
 	// The SERVER role runs only the localhost relay, which sits behind the

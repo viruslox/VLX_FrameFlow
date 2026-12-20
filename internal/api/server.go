@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -33,9 +34,10 @@ func StartServer(addr, certFile, keyFile, caFile string, r *gin.Engine) error {
 	}
 
 	server := &http.Server{
-		Addr:      addr,
-		Handler:   r,
-		TLSConfig: tlsConfig,
+		Addr:              addr,
+		Handler:           r,
+		TLSConfig:         tlsConfig,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	return server.ListenAndServeTLS(certFile, keyFile)
@@ -44,8 +46,9 @@ func StartServer(addr, certFile, keyFile, caFile string, r *gin.Engine) error {
 // StartLocalServer starts the Gin API server without mTLS.
 func StartLocalServer(addr string, r *gin.Engine) error {
 	server := &http.Server{
-		Addr:    addr,
-		Handler: r,
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	return server.ListenAndServe()
