@@ -417,18 +417,46 @@ func GenerateService() error {
 		user := getInstalledUser()
 		serviceContent = fmt.Sprintf(`[Unit]
 Description=VLX FrameFlow MediaMTX Server
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=exec
 User=%s
 Group=%s
+WorkingDirectory=%s
 ExecStart=%s %s
 Restart=always
+RestartSec=3
+
+# Systemd sandboxing (server MediaMTX profile)
+ProtectSystem=strict
+ReadWritePaths=%s -/opt/sockets
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+UMask=0027
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target
-`, user, user, execPath, configPath)
+`, user, user, mediaMtxDir, execPath, configPath, mediaMtxDir)
 	} else {
 		serviceContent = fmt.Sprintf(`[Unit]
 Description=VLX FrameFlow MediaMTX Server

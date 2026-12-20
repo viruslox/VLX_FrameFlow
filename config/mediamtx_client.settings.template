@@ -4,7 +4,7 @@
 # exclusively running as the dedicated unprivileged user via ~/.config/systemd/user/.
 ###############################################
 logLevel: info
-logDestinations: [syslog]
+logDestinations: [stdout]
 #logDestinations: [file]
 #logFile: /opt/mediamtx/mediamtx.log
 sysLogPrefix: mediamtx

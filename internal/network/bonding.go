@@ -69,26 +69,19 @@ bindport = 5080
 
 // GenerateMlvpnService creates the systemd service file for MLVPN.
 func GenerateMlvpnService(serviceFile, mlvpnBin, targetUser, configFile, role string) error {
-	var description, execStartPost string
-	target := "multi-user.target"
+	var content string
 
 	if role == "CLIENT" {
-		description = "VLX FrameFlow MLVPN Bonding Client"
-		target = "default.target"
-		execStartPost = `
+		execStartPost := `
 ExecStartPost=/bin/sleep 2
 ExecStartPost=-/usr/bin/sudo /usr/sbin/ip rule del ipproto udp dport 8890 table 100
 ExecStartPost=/usr/bin/sudo /usr/sbin/ip rule add ipproto udp dport 8890 table 100
 ExecStartPost=-/usr/bin/sudo /usr/sbin/ip route add default dev mlvpn0 table 100
 ExecStopPost=-/usr/bin/sudo /usr/sbin/ip rule del ipproto udp dport 8890 table 100
 ExecStopPost=-/usr/bin/sudo /usr/sbin/ip route flush table 100`
-	} else {
-		description = "VLX FrameFlow MLVPN Bonding Server"
-		execStartPost = ""
-	}
 
-	content := fmt.Sprintf(`[Unit]
-Description=%s
+		content = fmt.Sprintf(`[Unit]
+Description=VLX FrameFlow MLVPN Bonding Client
 After=network-online.target
 Wants=network-online.target
 
@@ -99,8 +92,39 @@ Restart=always
 RestartSec=3
 
 [Install]
-WantedBy=%s
-`, description, mlvpnBin, targetUser, configFile, execStartPost, target)
+WantedBy=default.target
+`, mlvpnBin, targetUser, configFile, execStartPost)
+	} else {
+		// Server unit already starts as root and lets mlvpn drop privileges via -u <targetUser>,
+		// so /usr/bin/sudo is unnecessary and removing it allows NoNewPrivileges + full sandboxing.
+		content = fmt.Sprintf(`[Unit]
+Description=VLX FrameFlow MLVPN Bonding Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s -u %s -c %s
+Restart=always
+RestartSec=3
+
+# Systemd sandboxing (MLVPN server profile)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_SYS_CHROOT
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
+`, mlvpnBin, targetUser, configFile)
+	}
 
 	serviceDir := filepath.Dir(serviceFile)
 	err := os.MkdirAll(serviceDir, 0755)
@@ -154,7 +178,11 @@ func EnsureProfileVar(file, key, value string) error {
 		lines = append(lines, fmt.Sprintf("%s=%s", key, value))
 	}
 
-	return os.WriteFile(file, []byte(strings.Join(lines, "\n")), 0644)
+	perm := os.FileMode(0600)
+	if info, statErr := os.Stat(file); statErr == nil {
+		perm = info.Mode().Perm()
+	}
+	return os.WriteFile(file, []byte(strings.Join(lines, "\n")), perm)
 }
 
 func SetupMptcpProxy() error {
@@ -177,7 +205,7 @@ func SetupMptcpProxy() error {
 			v2rayArch = "arm64"
 		}
 		url := fmt.Sprintf("https://github.com/shadowsocks/v2ray-plugin/releases/download/v1.3.2/v2ray-plugin-linux-%s-v1.3.2.tar.gz", v2rayArch)
-		cmdStr := fmt.Sprintf("wget %s -O /tmp/v2ray.tar.gz && tar -xf /tmp/v2ray.tar.gz -C /tmp && mv /tmp/v2ray-plugin_linux_%s /usr/local/bin/v2ray-plugin && chmod +x /usr/local/bin/v2ray-plugin", url, v2rayArch)
+		cmdStr := fmt.Sprintf("wget %s -O /tmp/v2ray.tar.gz && tar -xf /tmp/v2ray.tar.gz -C /tmp && mv /tmp/v2ray-plugin_linux_%s /usr/local/bin/v2ray-plugin && chmod 0755 /usr/local/bin/v2ray-plugin", url, v2rayArch)
 		_, err = sysutils.RunCommand(10*time.Minute, "bash", "-c", cmdStr)
 		if err != nil {
 			sysutils.Error("Failed to download and install v2ray-plugin manually")
@@ -255,6 +283,11 @@ WantedBy=default.target
 `
 	} else {
 		serviceFile = "/etc/systemd/system/frameflow-mptcp-proxy.service"
+		targetUser, _ := sysutils.GetInstalledUser()
+		targetUser = strings.Trim(strings.TrimSpace(targetUser), "\"'")
+		if targetUser == "" || targetUser == "root" {
+			targetUser = "frameflow"
+		}
 		jsonContent = fmt.Sprintf(`{
     "server":"::",
     "server_port":8388,
@@ -265,19 +298,16 @@ WantedBy=default.target
     "plugin_opts":"server;mux=8"
 }`, proxyPass)
 
-		serviceContent = `[Unit]
-Description=VLX FrameFlow MPTCP Proxy Server
-After=network-online.target
-[Service]
-Type=simple
-ExecStart=mptcpize run ss-server -c /etc/shadowsocks-libev/mptcp.json
-Restart=always
-[Install]
-WantedBy=multi-user.target
-`
+		serviceContent = GenerateMptcpServerService(targetUser)
+
+		_ = os.Chmod("/etc/shadowsocks-libev", 0750)
+		_ = os.WriteFile("/etc/shadowsocks-libev/mptcp.json", []byte(jsonContent), 0640)
+		sysutils.RunCommand(10*time.Second, "chown", fmt.Sprintf("root:%s", targetUser), "/etc/shadowsocks-libev", "/etc/shadowsocks-libev/mptcp.json")
 	}
 
-	os.WriteFile("/etc/shadowsocks-libev/mptcp.json", []byte(jsonContent), 0644)
+	if role == "CLIENT" {
+		os.WriteFile("/etc/shadowsocks-libev/mptcp.json", []byte(jsonContent), 0640)
+	}
 
 	os.MkdirAll(filepath.Dir(serviceFile), 0755)
 	os.WriteFile(serviceFile, []byte(serviceContent), 0644)
@@ -298,6 +328,54 @@ WantedBy=multi-user.target
 
 	sysutils.Success("MPTCP Proxy configured.")
 	return nil
+}
+
+// GenerateMptcpServerService renders the hardened, unprivileged systemd unit
+// for the server-side Shadowsocks + v2ray-plugin MPTCP proxy (port 8388 > 1024).
+func GenerateMptcpServerService(targetUser string) string {
+	if targetUser == "" || targetUser == "root" {
+		targetUser = "frameflow"
+	}
+	return fmt.Sprintf(`[Unit]
+Description=VLX FrameFlow MPTCP Proxy Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%s
+Group=%s
+ExecStart=mptcpize run ss-server -c /etc/shadowsocks-libev/mptcp.json
+Restart=always
+RestartSec=3
+
+# Systemd sandboxing (unprivileged MPTCP proxy profile)
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
+`, targetUser, targetUser)
 }
 
 // SetupMlvpnBonding dispatches to the multi-peer server path when a peer
@@ -361,11 +439,17 @@ func setupMlvpnBondingLegacy() error {
 	}
 
 	targetUser, _ := sysutils.GetInstalledUser()
+	targetUser = strings.Trim(strings.TrimSpace(targetUser), "\"'")
 	if targetUser == "" || targetUser == "root" {
 		targetUser = "nobody"
 	}
 
-	sysutils.RunCommand(10*time.Second, "chown", fmt.Sprintf("%s:root", targetUser), configDir, configFile, updownScript)
+	if role == "SERVER" {
+		_ = os.Chmod(configDir, 0750)
+		sysutils.RunCommand(10*time.Second, "chown", "root:root", configDir, configFile, updownScript)
+	} else {
+		sysutils.RunCommand(10*time.Second, "chown", fmt.Sprintf("%s:root", targetUser), configDir, configFile, updownScript)
+	}
 
 	var serviceFile string
 	if role == "SERVER" {
@@ -546,7 +630,7 @@ bindport = %d
 	return nil
 }
 
-// GenerateMlvpnServerServiceTemplate writes the templated systemd unit
+// GenerateMlvpnServerServiceTemplate writes the hardened templated systemd unit
 // (frameflow-mlvpn@.service) instantiated once per peer slot. The %i specifier
 // resolves to the slot, selecting /etc/mlvpn/mlvpn<slot>.conf.
 func GenerateMlvpnServerServiceTemplate(serviceFile, mlvpnBin, targetUser string) error {
@@ -557,9 +641,22 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/sudo %s -u %s -c /etc/mlvpn/mlvpn%%i.conf
+ExecStart=%s -u %s -c /etc/mlvpn/mlvpn%%i.conf
 Restart=always
 RestartSec=3
+
+# Systemd sandboxing (MLVPN multi-peer server profile)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_SYS_CHROOT
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target
@@ -603,6 +700,7 @@ func setupMlvpnBondingServerMulti(peersPath string) error {
 	}
 
 	targetUser, _ := sysutils.GetInstalledUser()
+	targetUser = strings.Trim(strings.TrimSpace(targetUser), "\"'")
 	if targetUser == "" || targetUser == "root" {
 		targetUser = "nobody"
 	}
@@ -633,7 +731,12 @@ func setupMlvpnBondingServerMulti(peersPath string) error {
 		chownTargets = append(chownTargets, peerConf)
 	}
 
-	chownArgs := append([]string{fmt.Sprintf("%s:root", targetUser)}, chownTargets...)
+	for _, names := range FindDuplicatePeerKeys(peers) {
+		sysutils.Warning("Security: peers %v share the same MLVPN key in %s — assign unique per-peer keys!", names, peersPath)
+	}
+
+	_ = os.Chmod(configDir, 0750)
+	chownArgs := append([]string{"root:root"}, chownTargets...)
 	sysutils.RunCommand(10*time.Second, "chown", chownArgs...)
 
 	sysutils.RunCommand(10*time.Second, "systemctl", "daemon-reload")

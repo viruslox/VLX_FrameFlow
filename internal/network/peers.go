@@ -230,6 +230,28 @@ func LoadPeers(path string) ([]MlvpnPeer, error) {
 	return pf.Peers, nil
 }
 
+// FindDuplicatePeerKeys returns a map of non-empty MLVPN keys shared by more
+// than one peer (key -> sorted peer names). Sharing one key across multiple
+// peers weakens peer isolation and should be flagged during server provisioning.
+func FindDuplicatePeerKeys(peers []MlvpnPeer) map[string][]string {
+	byKey := make(map[string][]string)
+	for _, p := range peers {
+		k := strings.TrimSpace(p.Key)
+		if k == "" {
+			continue
+		}
+		byKey[k] = append(byKey[k], p.Name)
+	}
+	dups := make(map[string][]string)
+	for k, names := range byKey {
+		if len(names) > 1 {
+			sort.Strings(names)
+			dups[k] = names
+		}
+	}
+	return dups
+}
+
 // FindPeerByName returns the peer with the given name (case-insensitive), and
 // whether it was found.
 func FindPeerByName(peers []MlvpnPeer, name string) (MlvpnPeer, bool) {
@@ -309,7 +331,7 @@ func EnsurePeerKey(path string, slot int, key string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("failed to re-marshal peers registry: %w", err)
 		}
-		if err := os.WriteFile(path, out, 0600); err != nil {
+		if err := os.WriteFile(path, out, 0640); err != nil {
 			return "", fmt.Errorf("failed to write peers registry %s: %w", path, err)
 		}
 		return newKey, nil

@@ -97,6 +97,19 @@ func SetupServiceUser(username string, isServer bool) error {
 				Warning("failed to setup sudoers: %v", err)
 			}
 		}
+	} else {
+		// Server role: best-effort add companion service users (e.g. pathflow, chatbridge, visionbridge)
+		// to the frameflow group so /opt/VLX_FrameFlow/etc/peers.yaml (0640) and /opt/sockets (0770)
+		// remain accessible regardless of installation order.
+		for _, peerUser := range []string{"pathflow", "chatbridge", "visionbridge"} {
+			if _, lookupErr := user.Lookup(peerUser); lookupErr == nil {
+				if _, err := RunCommand(10*time.Second, "usermod", "-a", "-G", username, peerUser); err != nil {
+					Warning("failed to add companion user %s to group %s: %v", peerUser, username, err)
+				} else {
+					Info("Added companion user %s to group %s", peerUser, username)
+				}
+			}
+		}
 	}
 
 	Success("User configured.")
@@ -114,8 +127,8 @@ func createMockUserProfile(username string) error {
 
 	if _, err := os.Stat(profile); os.IsNotExist(err) {
 		Info("Generating default profile at %s", profile)
-		os.MkdirAll(fmt.Sprintf("%s/etc", vlxSuiteDir), 0755)
-		return os.WriteFile(profile, []byte(""), 0644)
+		os.MkdirAll(fmt.Sprintf("%s/etc", vlxSuiteDir), 0750)
+		return os.WriteFile(profile, []byte(""), 0600)
 	} else {
 		Info("Profile found at %s. Updating missing values...", profile)
 	}

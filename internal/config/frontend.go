@@ -131,6 +131,10 @@ func LoadConfig(customPath string) *FrontendConfig {
 	if config.BindAddress == "" {
 		config.BindAddress = os.Getenv("bind_address")
 	}
+	if config.BindAddress == "" && config.UseRelay {
+		// Server/relay frontend sits behind Apache: default strictly to loopback instead of 0.0.0.0.
+		config.BindAddress = "127.0.0.1"
+	}
 	if envPort := os.Getenv("bind_port"); envPort != "" {
 		config.BindPort = envPort
 	}
@@ -269,6 +273,9 @@ func LoadBackendConfig(customPath string) *BackendConfig {
 	// Fallback to Env variables if file not present or partially filled
 	if config.BindAddress == "" {
 		config.BindAddress = os.Getenv("bind_address")
+	}
+	if config.BindAddress == "" && os.Getenv("FRAMEFLOW_ROLE") == "SERVER" {
+		config.BindAddress = "127.0.0.1"
 	}
 	if envPort := os.Getenv("bind_port"); envPort != "" {
 		config.BindPort = envPort

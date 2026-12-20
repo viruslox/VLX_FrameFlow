@@ -305,3 +305,37 @@ func TestUninstallMediaMTX(t *testing.T) {
 		t.Errorf("Expected nil error, got %v", err)
 	}
 }
+
+func TestGenerateServiceServerHardening(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TEST_SERVICE_DIR", tmp)
+	t.Setenv("FRAMEFLOW_ROLE", "SERVER")
+	t.Setenv("FRAMEFLOW_USER", "frameflow")
+	t.Setenv("MEDIAMTX_DIR", "/opt/mediamtx")
+	t.Setenv("VLXsuite_DIR", "/opt/VLX_FrameFlow")
+
+	if err := GenerateService(); err != nil {
+		t.Fatalf("GenerateService failed: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(tmp, "frameflow-mediamtx.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := string(data)
+	for _, want := range []string{
+		"User=frameflow",
+		"ProtectSystem=strict",
+		"ReadWritePaths=/opt/mediamtx -/opt/sockets",
+		"ProtectHome=true",
+		"PrivateTmp=true",
+		"NoNewPrivileges=true",
+		"CapabilityBoundingSet=",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("server MediaMTX unit missing %q:\n%s", want, unit)
+		}
+	}
+	if strings.Contains(unit, "InaccessibleDirectories=") || strings.Contains(unit, "ReadWriteDirectories=") {
+		t.Errorf("server MediaMTX unit must not use deprecated directory directives:\n%s", unit)
+	}
+}

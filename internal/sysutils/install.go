@@ -284,7 +284,7 @@ func mergeConfigs(templatePath, targetPath string) error {
 		}
 	}
 
-	if err := writeFileAtomic(targetPath, outBytes, 0644); err != nil {
+	if err := writeFileAtomic(targetPath, outBytes, 0600); err != nil {
 		return err
 	}
 	Info("Synchronized configuration %s with template %s", targetPath, filepath.Base(templatePath))
@@ -306,10 +306,19 @@ func InstallBinary(isServer bool) error {
 	if err := os.MkdirAll(installTargetDir, 0755); err != nil {
 		return fmt.Errorf("failed to create bin dir: %w", err)
 	}
-	if err := os.MkdirAll(installConfigDir, 0755); err != nil {
+	if err := os.MkdirAll(installConfigDir, 0750); err != nil {
 		return fmt.Errorf("failed to create etc dir: %w", err)
 	}
+	_ = os.Chmod(installConfigDir, 0750)
 
+	installVarDir := filepath.Join(filepath.Dir(installTargetDir), "var")
+	if err := os.MkdirAll(installVarDir, 0750); err != nil {
+		return fmt.Errorf("failed to create var dir: %w", err)
+	}
+	_ = os.Chmod(installVarDir, 0750)
+
+	// certs/ stays 0755 so Apache (www-data) can read the public ca.crt for mTLS;
+	// private keys (*.key) inside certs/ are strictly 0600.
 	installCertsDir := filepath.Join(filepath.Dir(installTargetDir), "certs")
 	if err := os.MkdirAll(installCertsDir, 0755); err != nil {
 		return fmt.Errorf("failed to create certs dir: %w", err)
@@ -412,11 +421,12 @@ func InstallBinary(isServer bool) error {
 
 			if _, err := os.Stat(userTemplate); err == nil {
 				if _, err := os.Stat(userTarget); os.IsNotExist(err) {
-					copyFile(userTemplate, userTarget, 0644)
+					copyFile(userTemplate, userTarget, 0600)
 					Info("Copied settings template to etc")
 				} else {
 					mergeConfigs(userTemplate, userTarget)
 				}
+				_ = os.Chmod(userTarget, 0600)
 			}
 
 			// Copy frontend template user settings if it exists
@@ -424,11 +434,12 @@ func InstallBinary(isServer bool) error {
 			frontendTarget := filepath.Join(installConfigDir, "frontend.settings")
 			if _, err := os.Stat(frontendTemplate); err == nil {
 				if _, err := os.Stat(frontendTarget); os.IsNotExist(err) {
-					copyFile(frontendTemplate, frontendTarget, 0644)
+					copyFile(frontendTemplate, frontendTarget, 0600)
 					Info("Copied frontend.settings.template to etc")
 				} else {
 					mergeConfigs(frontendTemplate, frontendTarget)
 				}
+				_ = os.Chmod(frontendTarget, 0600)
 			}
 
 			// Copy mediamtx settings template to etc/mediamtx.settings if it exists
@@ -441,21 +452,23 @@ func InstallBinary(isServer bool) error {
 			mtxTarget := filepath.Join(installConfigDir, "mediamtx.settings")
 			if _, err := os.Stat(mtxConfig); err == nil {
 				if _, err := os.Stat(mtxTarget); os.IsNotExist(err) {
-					copyFile(mtxConfig, mtxTarget, 0644)
+					copyFile(mtxConfig, mtxTarget, 0600)
 					Info("Copied %s to etc/mediamtx.settings", filepath.Base(mtxConfig))
 				} else {
 					mergeConfigs(mtxConfig, mtxTarget)
 				}
+				_ = os.Chmod(mtxTarget, 0600)
 			}
 
-			// Copy peers.yaml.template to etc/peers.yaml if it exists
+			// Copy peers.yaml.template to etc/peers.yaml if it exists (0640 so frameflow group members like pathflow can read)
 			peersTemplate := filepath.Join(searchPath, "peers.yaml.template")
 			peersTarget := filepath.Join(installConfigDir, "peers.yaml")
 			if _, err := os.Stat(peersTemplate); err == nil {
 				if _, err := os.Stat(peersTarget); os.IsNotExist(err) {
-					copyFile(peersTemplate, peersTarget, 0644)
+					copyFile(peersTemplate, peersTarget, 0640)
 					Info("Copied peers.yaml.template to etc")
 				}
+				_ = os.Chmod(peersTarget, 0640)
 			}
 
 			break
@@ -523,7 +536,7 @@ func InstallBinary(isServer bool) error {
 					newLines = append(newLines, line)
 				}
 			}
-			_ = writeFileAtomic(settingsPath, []byte(strings.Join(newLines, "\n")), 0644)
+			_ = writeFileAtomic(settingsPath, []byte(strings.Join(newLines, "\n")), 0600)
 		}
 	}
 

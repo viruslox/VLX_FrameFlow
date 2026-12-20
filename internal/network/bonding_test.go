@@ -79,6 +79,63 @@ func TestGenerateMlvpnService_Server(t *testing.T) {
 	if strings.Contains(content, "table 100") {
 		t.Errorf("server service should not contain client table 100 routing rules:\n%s", content)
 	}
+	if strings.Contains(content, "/usr/bin/sudo") {
+		t.Errorf("server MLVPN unit must not invoke /usr/bin/sudo:\n%s", content)
+	}
+	for _, want := range []string{
+		"ExecStart=/usr/local/sbin/mlvpn -u frameflow -c /etc/mlvpn/mlvpn.conf",
+		"NoNewPrivileges=true",
+		"ProtectSystem=strict",
+		"ProtectHome=true",
+		"PrivateTmp=true",
+		"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_SYS_CHROOT",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("server MLVPN unit missing %q:\n%s", want, content)
+		}
+	}
+}
+
+func TestGenerateMlvpnServerTemplateAndMptcpHardening(t *testing.T) {
+	tmpDir := t.TempDir()
+	tmplFile := filepath.Join(tmpDir, "frameflow-mlvpn@.service")
+	if err := GenerateMlvpnServerServiceTemplate(tmplFile, "/usr/local/sbin/mlvpn", "frameflow"); err != nil {
+		t.Fatalf("GenerateMlvpnServerServiceTemplate failed: %v", err)
+	}
+	raw, err := os.ReadFile(tmplFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if strings.Contains(s, "/usr/bin/sudo") {
+		t.Errorf("templated server MLVPN unit must not invoke /usr/bin/sudo:\n%s", s)
+	}
+	if !strings.Contains(s, "NoNewPrivileges=true") || !strings.Contains(s, "ProtectSystem=strict") {
+		t.Errorf("templated server MLVPN unit missing sandboxing:\n%s", s)
+	}
+
+	mptcpUnit := GenerateMptcpServerService("frameflow")
+	for _, want := range []string{
+		"User=frameflow",
+		"Group=frameflow",
+		"NoNewPrivileges=true",
+		"PrivateDevices=true",
+		"ProtectSystem=strict",
+		"CapabilityBoundingSet=",
+	} {
+		if !strings.Contains(mptcpUnit, want) {
+			t.Errorf("server MPTCP unit missing %q:\n%s", want, mptcpUnit)
+		}
+	}
+
+	dups := FindDuplicatePeerKeys([]MlvpnPeer{
+		{Slot: 0, Name: "backpack-01", Key: "shared-secret"},
+		{Slot: 1, Name: "backpack-02", Key: "shared-secret"},
+		{Slot: 2, Name: "backpack-03", Key: "unique-secret"},
+	})
+	if len(dups) != 1 || len(dups["shared-secret"]) != 2 {
+		t.Errorf("expected 1 duplicate key group with 2 peers, got %v", dups)
+	}
 }
 
 func TestCheckMptcpKernel(t *testing.T) {
