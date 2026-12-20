@@ -72,9 +72,9 @@ func Install() error {
 			user := getInstalledUser()
 			runCommand(10*time.Second, "chown", "-R", fmt.Sprintf("%s:%s", user, user), mediaMtxDir)
 		}
-		runCommandWithEnv(10*time.Second, nil, "chmod", "700", mediaMtxPath)
+		runCommandWithEnv(10*time.Second, nil, "chmod", "750", mediaMtxPath)
 
-		// --- CRITICAL FIX: Generate config and service even on upgrade ---
+		// --- CRITICAL FIX: Generate config, service, and reload systemd even on upgrade ---
 		if err := GenerateConfig(); err != nil {
 			sysutils.Error("Failed to generate MediaMTX config: %v", err)
 			return err
@@ -83,6 +83,13 @@ func Install() error {
 		if err := GenerateService(); err != nil {
 			sysutils.Error("Failed to generate MediaMTX service: %v", err)
 			return err
+		}
+
+		isServer := os.Getenv("FRAMEFLOW_ROLE") == "SERVER"
+		if isServer {
+			_, _ = runCommandWithEnv(10*time.Second, nil, "systemctl", "daemon-reload")
+		} else {
+			_, _ = runCommandWithEnv(10*time.Second, getUserEnv(), "systemctl", "--user", "daemon-reload")
 		}
 
 		sysutils.Success("MediaMTX ready.")
@@ -173,7 +180,7 @@ func Install() error {
 				runCommand(10*time.Second, "chown", "-R", fmt.Sprintf("%s:%s", user, user), mediaMtxDir)
 			}
 
-			_, err = runCommandWithEnv(10*time.Second, nil, "chmod", "700", mediaMtxPath)
+			_, err = runCommandWithEnv(10*time.Second, nil, "chmod", "750", mediaMtxPath)
 			if err != nil {
 				return err
 			}

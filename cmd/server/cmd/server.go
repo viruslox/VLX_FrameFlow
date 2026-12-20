@@ -74,13 +74,15 @@ var serverCmd = &cobra.Command{
 			sysutils.Success("Server daemon disabled at boot.")
 		case "install":
 			serviceContent := `[Unit]
-Description=VLX FrameFlow Server Daemon
-After=network.target
+Description=VLX FrameFlow Server Bonding Orchestrator
+After=network-online.target
+Wants=network-online.target
 
 [Service]
-Type=simple
+Type=oneshot
+RemainAfterExit=yes
 ExecStart=/opt/VLX_FrameFlow/bin/VLX_FrameFlow_SRV server start
-Restart=on-failure
+ExecStop=/opt/VLX_FrameFlow/bin/VLX_FrameFlow_SRV server stop
 
 [Install]
 WantedBy=multi-user.target
