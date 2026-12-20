@@ -168,7 +168,7 @@ func RunDoctor(opts Options, role Role, serviceUser string, isUpdate bool) []Fin
 			Severity: sev,
 			Area:     "build",
 			Message:  fmt.Sprintf("Binary %s (arch %s) not found in %s or %s/build", mainBinName, runtime.GOARCH, opts.SourceDir, opts.SourceDir),
-			Hint:     "Run ./build.sh as a non-root user before running sudo ./deploy",
+			Hint:     "Run ./build.sh as a non-root user before running ./deploy as root",
 		})
 	} else {
 		findings = append(findings, Finding{Severity: SeverityOK, Area: "build", Message: fmt.Sprintf("Main binary ready: %s", binPath)})
@@ -580,7 +580,7 @@ func Run(opts Options) error {
 	fmt.Println("====================================================")
 
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("deploy must be run as root (use: sudo ./deploy)")
+		return fmt.Errorf("deploy must be run as root (switch to root with 'su -' and run ./deploy)")
 	}
 
 	isUpdate, detectedRole, existingUser := DetectEnvironment(opts.BaseDir, opts.SystemdDir)
