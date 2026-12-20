@@ -119,8 +119,8 @@ Envelope:
 ChatBridge reaches the SBC through the FrameFlow **Server relay**, never the SBC API directly:
 
 ```text
-POST http://127.0.0.1:9090/api/v1/relay/<path>      →  MLVPN  →  SBC /api/<path>
-POST http://127.0.0.1:9090/api/v1/peer/<id>/<path>  →  MLVPN  →  peer SBC /api/<path>
+POST https://127.0.0.1:9090/api/v1/relay/<path>      →  MLVPN  →  SBC /api/<path>
+POST https://127.0.0.1:9090/api/v1/peer/<id>/<path>  →  MLVPN  →  peer SBC /api/<path>
 ```
 
 Valid `<path>` verbs (Client API): `frameflow/client/{start,stop,status,reset}`, `frameflow/ap/{start,stop,status}`, `frameflow/bonding/{start,stop,status}`, `cameraman/{start,stop,status,list-dev}`, `mediamtx/{start,stop,status}`, `gps/{start,stop,status}`. Example: `POST /api/v1/relay/cameraman/start` with `{"device":"V1A1"}` (1-based video/audio index; `V0A1` is audio-only with placeholder video).
@@ -139,7 +139,7 @@ POST http://10.1.10.1:8010/api/v1/ingest/osmand?id=backpack-01&lat=45.464200&lon
 
 ### 4. Media-path contract — FrameFlow → VisionBridge
 
-SBC cameras → FrameFlow Client FFmpeg **SRT (bonded, MLVPN)** → FrameFlow Server **MediaMTX** (`cameraman`/`wificam`, SRT `8890`, zero-drop `/offline` fallback) → VisionBridge consumes the feed as a **Chromium Z-layer** (a WebRTC/WHEP or iframe URL pointing at the ingest MediaMTX) → VisionBridge composites and restreams onward (contract handled inside VisionBridge).
+SBC cameras → FrameFlow Client FFmpeg **SRT (bonded, MLVPN)** → FrameFlow Server **MediaMTX** (`cameraman`/`wificam`, SRT `8890`) → VisionBridge consumes the feed as a **Chromium Z-layer** (a WebRTC/WHEP or iframe URL pointing at the ingest MediaMTX) → VisionBridge composites and restreams onward (contract handled inside VisionBridge).
 
 ### 5. Geospatial overlay & control contract — PathFlow ↔ VisionBridge / ChatBridge
 
@@ -167,9 +167,9 @@ All Go daemons expect a single universally named `/opt/VLX_FrameFlow/etc/framefl
 - **UDP (streaming):** handled by **MLVPN**, aggregating multiple physical interfaces (Ethernet + cellular modems) for SRT video.
 - **TCP (telemetry/API/internet):** handled by **MPTCP** with `shadowsocks-libev` + `v2ray-plugin`. The Go parser converts comma-separated IPs into a JSON array, enabling concurrent IPv4/IPv6 tunnels so the MPTCP kernel module balances over the lowest-latency path.
 
-### Zero-drop fallback & hysteresis
+### Tunnel health check & MediaMTX relay
 
-The Server's MediaMTX maintains a background `ffmpeg -stream_loop` on an `/offline` path; on connectivity loss it swaps the live path to `/offline` without terminating downstream consumers (VisionBridge / OBS), preventing buffering or crashes on the final output. To avoid flapping, the Client applies a **state latch** with **network hysteresis**: it drops the bonded route only after 3 consecutive failed pings to the server tunnel (`10.1.10.1`).
+Before launching a Cameraman SRT pipeline, the Client probes the MLVPN tunnel endpoint (`ping -c 1 -W 1`) and registers the dynamic FFmpeg `runOnInit` path on the local MediaMTX v3 API (`127.0.0.1:9997`), which relays the bonded SRT stream to the Server MediaMTX (`8890/udp`). VisionBridge can consume the feed via WebRTC/WHEP and automatically reconnects if the upstream camera drops.
 
 ## Security & execution flow
 

@@ -149,20 +149,21 @@ All runtime modules run as the dedicated service user (default `frameflow`) via 
 
 | Command | Description |
 | :--- | :--- |
-| `server start` \| `status` \| `stop` | Manage server components. |
-| `server api start` \| `status` \| `stop` | Manage the local API relay that forwards commands to the remote Client via MLVPN. |
-| `pki install` \| `bootstrap` \| `issue-peer <name>` \| `menu` | Manage Server Root CA, per-peer `pathlen:0` Intermediate CAs, and `PKI_SwissKnife.sh` in `~/Projects/PKI_SwissKnife` (Server only). |
+| `VLX_FrameFlow_SRV server start` \| `status` \| `stop` | Manage server components. |
+| `VLX_FrameFlow_SRV api start` \| `status` \| `stop` | Manage the local API relay that forwards commands to the remote Client via MLVPN. |
+| `VLX_FrameFlow_SRV pki install` \| `bootstrap` \| `issue-peer <name>` \| `menu` | Manage Server Root CA, per-peer `pathlen:0` Intermediate CAs, and `PKI_SwissKnife.sh` in `~/Projects/PKI_SwissKnife` (Server only). |
 | `client start` \| `status` \| `stop` \| `reset` | Manage / reset client networking and bonding. |
 | `bonding` | Show MPTCP proxy and MLVPN tunnel status. |
 | `AP start` \| `stop` \| `status` | Control the Wi-Fi Access Point (hotspot). |
-| `cameraman <VxAy> <start\|stop\|status>` | Manage a V4L2/FFmpeg → SRT encoding pipeline. |
+| `cameraman <VxAy> [NN] start` \| `cameraman <NN> stop\|status` | Manage a V4L2/FFmpeg → SRT encoding pipeline on slot `NN` (`01`–`99`). |
 | `mediamtx <start\|stop\|status>` | Manage the local MediaMTX service. |
 | `gps <start\|stop\|status>` | Manage GPS/telemetry (local `gpsd` + OsmAnd HTTP push to PathFlow). |
 
 ### Cameraman
 
 ```bash
-./vlx_frameflow cameraman <VxAy> <start|stop|status>
+./vlx_frameflow cameraman <VxAy> [NN] start
+./vlx_frameflow cameraman <NN> <stop|status>
 ```
 
 Captures video/audio dynamically via `v4l2-ctl` and `arecord`, then streams over SRT (redirecting UDP to the server tunnel via MLVPN). `VxAy` selects the 1-based video index (`x`) and audio index (`y`), e.g. `V1A1` for the first video + audio device, `V1A0` for video without audio, or `V0A1` for audio-only with a placeholder video canvas.
@@ -184,16 +185,16 @@ The **Server** acts as a transparent reverse proxy, relaying local API requests 
 **Flow:** `ChatBridge → FrameFlow Server relay (127.0.0.1:9090) → MLVPN → FrameFlow Client API (10.1.10.2:9090)`
 
 ```bash
-# Start the SBC cameraman through the relay (correct ecosystem call):
-curl -X POST http://127.0.0.1:9090/api/v1/relay/cameraman/start \
+# Start the SBC cameraman through the HTTPS relay (default when certs/server.{crt,key} exist):
+curl -sk -X POST https://127.0.0.1:9090/api/v1/relay/cameraman/start \
   -H "Content-Type: application/json" \
   -d '{"device": "V1A1"}'
 
-# Check the SBC MediaMTX status through the relay:
-curl http://127.0.0.1:9090/api/v1/relay/mediamtx/status
+# Check the SBC MediaMTX status through the HTTPS relay:
+curl -sk https://127.0.0.1:9090/api/v1/relay/mediamtx/status
 ```
 
-> **Port note:** the relay binds `127.0.0.1:9090` (backend API). Port `8080` is the **frontend UI**, *not* the API — targeting `http://127.0.0.1:8080/api/…` returns 404. ChatBridge webhooks must target the relay on `9090` (see [ARCHITECTURE.md → contract #2](ARCHITECTURE.md#2-command--webhook-contract--chatbridge--frameflow)).
+> **Port & TLS note:** the relay binds `127.0.0.1:9090` (backend API) and serves **HTTPS** automatically whenever `/opt/VLX_FrameFlow/certs/server.{crt,key}` are present (provisioned by `deploy`). Port `8080` is the **frontend UI**, *not* the API — targeting `http://127.0.0.1:8080/api/…` returns 404. ChatBridge webhooks must target the relay on `9090` (see [ARCHITECTURE.md → contract #2](ARCHITECTURE.md#2-command--webhook-contract--chatbridge--frameflow)).
 
 ---
 
@@ -263,15 +264,20 @@ peers:
 
 ### Apache reverse proxy (Frontend)
 
+Mount `vlx_frontend` at the VirtualHost root `/` (see `config/apache-frameflow-frontend.conf.example` for the full mTLS VirtualHost template):
+
 ```apache
-# ===== FrameFlow peer  (frontend :<port> — telemetry WS at /ws) =====
-RedirectMatch ^/frameflow$     /frameflow/
-ProxyPass        /frameflow/ws  ws://127.0.0.1:<port>/ws
-ProxyPass        /frameflow/    http://127.0.0.1:<port>/
-ProxyPassReverse /frameflow/    http://127.0.0.1:<port>/
+# ===== FrameFlow Server Frontend (:<port>, WebSocket upgrade on /ws and /<peer>/ws) =====
+ProxyPreserveHost On
+RewriteEngine On
+RewriteCond %{HTTP:Upgrade} =websocket [NC]
+RewriteRule ^/(.*) ws://127.0.0.1:<port>/$1 [P,L]
+
+ProxyPass        / http://127.0.0.1:<port>/
+ProxyPassReverse / http://127.0.0.1:<port>/
 ```
 
-Per-peer GUIs live at `http(s)://<apache>:<port>/frameflow/peer/`. Adjust `<port>` (default `8080`) to your `vlx_frontend` bind port.
+Per-peer GUIs live at `https://<vhost>/<peer>/` (with the Peer Selector landing page at `/`). Adjust `<port>` (default `8080`) to your `vlx_frontend` bind port.
 
 ---
 

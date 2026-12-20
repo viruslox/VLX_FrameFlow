@@ -334,6 +334,19 @@ func parseV4l2Ctl(out string) []FormatCapability {
 
 	var currentFormat string
 	var currentWidth, currentHeight int
+	var emittedForCurrentSize bool
+
+	flushSizeIfNeeded := func() {
+		if currentFormat != "" && currentWidth > 0 && currentHeight > 0 && !emittedForCurrentSize {
+			caps = append(caps, FormatCapability{
+				Format: currentFormat,
+				Width:  currentWidth,
+				Height: currentHeight,
+				FPS:    0,
+			})
+			emittedForCurrentSize = true
+		}
+	}
 
 	formatRe := regexp.MustCompile(`\[\d+\]: '([^']+)'`)
 	sizeRe := regexp.MustCompile(`Size: Discrete (\d+)x(\d+)`)
@@ -341,12 +354,16 @@ func parseV4l2Ctl(out string) []FormatCapability {
 
 	for _, line := range lines {
 		if m := formatRe.FindStringSubmatch(line); m != nil {
+			flushSizeIfNeeded()
 			currentFormat = m[1]
 			currentWidth = 0
 			currentHeight = 0
+			emittedForCurrentSize = false
 		} else if m := sizeRe.FindStringSubmatch(line); m != nil {
+			flushSizeIfNeeded()
 			fmt.Sscanf(m[1], "%d", &currentWidth)
 			fmt.Sscanf(m[2], "%d", &currentHeight)
+			emittedForCurrentSize = false
 		} else if m := fpsRe.FindStringSubmatch(line); m != nil {
 			var fps float64
 			fmt.Sscanf(m[1], "%f", &fps)
@@ -357,9 +374,11 @@ func parseV4l2Ctl(out string) []FormatCapability {
 					Height: currentHeight,
 					FPS:    fps,
 				})
+				emittedForCurrentSize = true
 			}
 		}
 	}
+	flushSizeIfNeeded()
 	return caps
 }
 
@@ -422,7 +441,13 @@ func DetermineBestFormat(v4l2Caps, ffmpegCaps []FormatCapability, maxResWidth, m
 			continue
 		}
 
-		score := float64(formatScore(cap.Format)*10000 + cap.Width*cap.Height)
+		// Prioritize format tier (H.264 > MJPEG > raw) strictly above resolution,
+		// and prefer higher resolution and higher FPS within the same tier.
+		effFPS := cap.FPS
+		if effFPS <= 0 {
+			effFPS = maxFPS
+		}
+		score := float64(formatScore(cap.Format))*1e9 + float64(cap.Width*cap.Height)*100.0 + effFPS
 		if score > bestScore {
 			bestScore = score
 			bestCap = cap
@@ -527,8 +552,79 @@ func normalizeSlot(s string) (string, error) {
 	return fmt.Sprintf("%02d", n), nil
 }
 
+// mapV4L2ToFFmpegInputFormat translates V4L2 FourCC names into FFmpeg v4l2 -input_format names.
+func mapV4L2ToFFmpegInputFormat(fourcc string) string {
+	switch strings.ToLower(strings.TrimSpace(fourcc)) {
+	case "yuyv":
+		return "yuyv422"
+	case "uyvy":
+		return "uyvy422"
+	case "bgr3":
+		return "bgr24"
+	case "rgb3":
+		return "rgb24"
+	case "mjpg", "mjpeg":
+		return "mjpeg"
+	case "h264":
+		return "h264"
+	default:
+		return strings.ToLower(strings.TrimSpace(fourcc))
+	}
+}
+
+// reconcileRunningWithMediaMTX queries the local MediaMTX v3 API and marks any
+// DB 'running' slots that no longer exist in MediaMTX (e.g. after a MediaMTX
+// restart) as 'stopped' so they don't permanently block future starts.
+func reconcileRunningWithMediaMTX() {
+	if db == nil {
+		return
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:9997/v3/config/paths/list")
+	if err != nil {
+		return
+	}
+	defer func() {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	var payload struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return
+	}
+	live := make(map[string]bool, len(payload.Items))
+	for _, it := range payload.Items {
+		live[it.Name] = true
+	}
+	rows, err := db.Query("SELECT slot FROM cameraman_devices WHERE status='running'")
+	if err != nil {
+		return
+	}
+	var stale []string
+	for rows.Next() {
+		var slot string
+		if err := rows.Scan(&slot); err == nil {
+			if !live["cameraman_"+slot] {
+				stale = append(stale, slot)
+			}
+		}
+	}
+	rows.Close()
+	for _, slot := range stale {
+		_, _ = db.Exec("UPDATE cameraman_devices SET status='stopped' WHERE slot=?", slot)
+	}
+}
+
 // runningSlots returns the set of slots that are currently streaming.
 func runningSlots() map[string]bool {
+	reconcileRunningWithMediaMTX()
 	used := make(map[string]bool)
 	if db == nil {
 		return used
@@ -842,7 +938,7 @@ func StartStream(cameraID, slot string) error {
 			fps = maxFPS
 		}
 
-		formatName := strings.ToLower(bestFormat.Format)
+		formatName := mapV4L2ToFFmpegInputFormat(bestFormat.Format)
 
 		if formatName == "default" {
 			videoInput = fmt.Sprintf(`-f v4l2 -framerate %f -video_size %dx%d -i %s`, fps, bestFormat.Width, bestFormat.Height, hwPathVideo)
@@ -850,7 +946,7 @@ func StartStream(cameraID, slot string) error {
 		} else if strings.Contains(formatName, "h264") {
 			videoInput = fmt.Sprintf(`-f v4l2 -input_format h264 -framerate %f -video_size %dx%d -i %s`, fps, bestFormat.Width, bestFormat.Height, hwPathVideo)
 			videoCodec = `-c:v copy`
-		} else if strings.Contains(formatName, "mjpg") || strings.Contains(formatName, "mjpeg") {
+		} else if strings.Contains(formatName, "mjpeg") {
 			videoInput = fmt.Sprintf(`-f v4l2 -input_format mjpeg -framerate %f -video_size %dx%d -i %s`, fps, bestFormat.Width, bestFormat.Height, hwPathVideo)
 			videoCodec = ResolveVideoCodec(settings, false)
 		} else {
@@ -926,10 +1022,31 @@ func StartStream(cameraID, slot string) error {
 	if err != nil {
 		return fmt.Errorf("Failed to configure MediaMTX API: %w", err)
 	}
-	defer func() {
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	// If MediaMTX already has a stale dynamic path for this slot (HTTP 400),
+	// delete the stale path and retry once before failing.
+	if resp.StatusCode == http.StatusBadRequest {
+		delURL := fmt.Sprintf("http://127.0.0.1:9997/v3/config/paths/delete/cameraman_%s", slot)
+		if delReq, dErr := http.NewRequest("DELETE", delURL, nil); dErr == nil {
+			if delResp, dErr := client.Do(delReq); dErr == nil {
+				io.Copy(io.Discard, delResp.Body)
+				delResp.Body.Close()
+			}
+		}
+		retryReq, rErr := http.NewRequest("POST", apiURL, bytes.NewBuffer(payloadBytes))
+		if rErr != nil {
+			return fmt.Errorf("Failed to create retry HTTP request: %w", rErr)
+		}
+		retryReq.Header.Set("Content-Type", "application/json")
+		resp, err = client.Do(retryReq)
+		if err != nil {
+			return fmt.Errorf("Failed to configure MediaMTX API on retry: %w", err)
+		}
 		io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
-	}()
+	}
 
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("MediaMTX API returned status: %d", resp.StatusCode)
@@ -1054,6 +1171,7 @@ func StatusAllStreams() (string, error) {
 	if db == nil {
 		return "No active cameraman services running.", nil
 	}
+	reconcileRunningWithMediaMTX()
 
 	rows, err := db.Query("SELECT slot, cam_id, status FROM cameraman_devices WHERE status='running'")
 	if err != nil {

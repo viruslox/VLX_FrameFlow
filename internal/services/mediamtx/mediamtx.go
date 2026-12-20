@@ -108,7 +108,7 @@ func Install() error {
 		return fmt.Errorf("release metadata is empty")
 	}
 
-	_, err = runCommandWithEnv(10*time.Second, nil, "command", "-v", "jq")
+	_, err = runCommandWithEnv(10*time.Second, nil, "sh", "-c", "command -v jq")
 	if err != nil {
 		sysutils.Error("jq is required but not installed.")
 		return fmt.Errorf("jq not installed")
@@ -195,6 +195,10 @@ func Install() error {
 		return fmt.Errorf("download failed or checksum not found")
 	}
 
+	if err := GenerateConfig(); err != nil {
+		sysutils.Warning("Failed to generate mediamtx.settings: %v", err)
+	}
+
 	err = GenerateService()
 	if err != nil {
 		return err
@@ -230,6 +234,7 @@ func Install() error {
 
 // Uninstall removes the static MediaMTX service
 func Uninstall() error {
+	loadEnv()
 	sysutils.Info("Uninstalling MediaMTX service...")
 	isServer := os.Getenv("FRAMEFLOW_ROLE") == "SERVER"
 
@@ -336,6 +341,7 @@ func Start() error {
 		fmt.Println("[ERR] Failed to start MediaMTX.")
 		out, _ := runCommandWithEnv(10*time.Second, userEnv, journalctlArgs[0], append(journalctlArgs[1:], "-u", unitName, "-n", "10", "--no-pager")...)
 		fmt.Println(out)
+		return fmt.Errorf("mediamtx service is not active after start")
 	}
 
 	return nil

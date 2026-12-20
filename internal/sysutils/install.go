@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -466,9 +467,10 @@ func InstallFromDir(sourceDir, baseDir string, isServer bool, presetUser string,
 	// Install frontend binary if built
 	if feSrc, feOK := ResolveArchBinary(sourceDir, "vlx_frontend"); feOK {
 		feTgt := filepath.Join(targetBinDir, "vlx_frontend")
-		if err := copyFile(feSrc, feTgt, 0755); err == nil {
-			Info("Frontend binary installed to %s (from %s)", feTgt, feSrc)
+		if err := copyFile(feSrc, feTgt, 0755); err != nil {
+			return "", fmt.Errorf("failed to copy frontend binary: %w", err)
 		}
+		Info("Frontend binary installed to %s (from %s)", feTgt, feSrc)
 	}
 
 	// Copy/merge configs from config/ directory
@@ -491,10 +493,14 @@ func InstallFromDir(sourceDir, baseDir string, isServer bool, presetUser string,
 
 			if _, err := os.Stat(userTemplate); err == nil {
 				if _, err := os.Stat(userTarget); os.IsNotExist(err) {
-					_ = copyFile(userTemplate, userTarget, 0600)
+					if err := copyFile(userTemplate, userTarget, 0600); err != nil {
+						return "", fmt.Errorf("failed to install %s: %w", userTarget, err)
+					}
 					Info("Copied settings template to etc")
 				} else {
-					_ = mergeConfigs(userTemplate, userTarget)
+					if err := mergeConfigs(userTemplate, userTarget); err != nil {
+						return "", fmt.Errorf("failed to merge %s: %w", userTarget, err)
+					}
 				}
 				_ = os.Chmod(userTarget, 0600)
 			}
@@ -504,16 +510,24 @@ func InstallFromDir(sourceDir, baseDir string, isServer bool, presetUser string,
 			if _, err := os.Stat(frontendTemplate); err == nil {
 				if _, err := os.Stat(frontendTarget); os.IsNotExist(err) {
 					if isServer {
-						if raw, readErr := os.ReadFile(frontendTemplate); readErr == nil {
-							_ = writeFileAtomic(frontendTarget, []byte(applyServerFrontendDefaults(string(raw))), 0600)
-							Info("Copied frontend.settings.template to etc with SERVER defaults (bind_address=127.0.0.1, use_relay=true)")
+						raw, readErr := os.ReadFile(frontendTemplate)
+						if readErr != nil {
+							return "", fmt.Errorf("failed to read %s: %w", frontendTemplate, readErr)
 						}
+						if err := writeFileAtomic(frontendTarget, []byte(applyServerFrontendDefaults(string(raw))), 0600); err != nil {
+							return "", fmt.Errorf("failed to write %s: %w", frontendTarget, err)
+						}
+						Info("Copied frontend.settings.template to etc with SERVER defaults (bind_address=127.0.0.1, use_relay=true)")
 					} else {
-						_ = copyFile(frontendTemplate, frontendTarget, 0600)
+						if err := copyFile(frontendTemplate, frontendTarget, 0600); err != nil {
+							return "", fmt.Errorf("failed to install %s: %w", frontendTarget, err)
+						}
 						Info("Copied frontend.settings.template to etc")
 					}
 				} else {
-					_ = mergeConfigs(frontendTemplate, frontendTarget)
+					if err := mergeConfigs(frontendTemplate, frontendTarget); err != nil {
+						return "", fmt.Errorf("failed to merge %s: %w", frontendTarget, err)
+					}
 				}
 				_ = os.Chmod(frontendTarget, 0600)
 			}
@@ -527,22 +541,30 @@ func InstallFromDir(sourceDir, baseDir string, isServer bool, presetUser string,
 			mtxTarget := filepath.Join(targetConfigDir, "mediamtx.settings")
 			if _, err := os.Stat(mtxConfig); err == nil {
 				if _, err := os.Stat(mtxTarget); os.IsNotExist(err) {
-					_ = copyFile(mtxConfig, mtxTarget, 0600)
+					if err := copyFile(mtxConfig, mtxTarget, 0600); err != nil {
+						return "", fmt.Errorf("failed to install %s: %w", mtxTarget, err)
+					}
 					Info("Copied %s to etc/mediamtx.settings", filepath.Base(mtxConfig))
 				} else {
-					_ = mergeConfigs(mtxConfig, mtxTarget)
+					if err := mergeConfigs(mtxConfig, mtxTarget); err != nil {
+						return "", fmt.Errorf("failed to merge %s: %w", mtxTarget, err)
+					}
 				}
 				_ = os.Chmod(mtxTarget, 0600)
 			}
 
-			peersTemplate := filepath.Join(searchPath, "peers.yaml.template")
-			peersTarget := filepath.Join(targetConfigDir, "peers.yaml")
-			if _, err := os.Stat(peersTemplate); err == nil {
-				if _, err := os.Stat(peersTarget); os.IsNotExist(err) {
-					_ = copyFile(peersTemplate, peersTarget, 0640)
-					Info("Copied peers.yaml.template to etc")
+			if isServer {
+				peersTemplate := filepath.Join(searchPath, "peers.yaml.template")
+				peersTarget := filepath.Join(targetConfigDir, "peers.yaml")
+				if _, err := os.Stat(peersTemplate); err == nil {
+					if _, err := os.Stat(peersTarget); os.IsNotExist(err) {
+						if err := copyFile(peersTemplate, peersTarget, 0640); err != nil {
+							return "", fmt.Errorf("failed to install %s: %w", peersTarget, err)
+						}
+						Info("Copied peers.yaml.template to etc")
+					}
+					_ = os.Chmod(peersTarget, 0640)
 				}
-				_ = os.Chmod(peersTarget, 0640)
 			}
 
 			break
@@ -594,6 +616,9 @@ func InstallFromDir(sourceDir, baseDir string, isServer bool, presetUser string,
 	}
 
 	if err := SetupServiceUser(selectedUser, isServer); err != nil {
+		if _, lookupErr := user.Lookup(selectedUser); lookupErr != nil {
+			return "", fmt.Errorf("service user %q could not be created or looked up: %w", selectedUser, err)
+		}
 		Info("Warning: SetupServiceUser completed with errors: %v", err)
 	}
 

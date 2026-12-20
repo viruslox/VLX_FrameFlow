@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
-	"github.com/viruslox/vlx_frameflow/internal/sysutils"
+	"io"
 	"os"
+
+	"github.com/viruslox/vlx_frameflow/internal/sysutils"
 )
 
 func runInteractiveMenu() {
@@ -16,7 +19,11 @@ func runInteractiveMenu() {
 		fmt.Print("Select: ")
 
 		var opt string
-		fmt.Scanln(&opt)
+		if _, err := fmt.Scanln(&opt); err != nil {
+			if errors.Is(err, io.EOF) {
+				return
+			}
+		}
 
 		os.Setenv("FRAMEFLOW_ROLE", "SERVER")
 

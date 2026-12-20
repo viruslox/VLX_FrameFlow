@@ -310,3 +310,33 @@ func TestShellSingleQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestV4L2MappingAndBestFormatSelection(t *testing.T) {
+	if got := mapV4L2ToFFmpegInputFormat("YUYV"); got != "yuyv422" {
+		t.Errorf("YUYV -> %q, want yuyv422", got)
+	}
+	if got := mapV4L2ToFFmpegInputFormat("BGR3"); got != "bgr24" {
+		t.Errorf("BGR3 -> %q, want bgr24", got)
+	}
+
+	// HDMI-RX style v4l2-ctl output without discrete Interval lines
+	hdmiOut := `ioctl: VIDIOC_ENUM_FMT
+	[0]: 'NV12' (Y/UV 4:2:0)
+		Size: Discrete 1920x1080
+`
+	parsed := parseV4l2Ctl(hdmiOut)
+	if len(parsed) != 1 || parsed[0].Format != "NV12" || parsed[0].Width != 1920 {
+		t.Fatalf("parseV4l2Ctl failed to emit interval-less discrete size: %+v", parsed)
+	}
+
+	// 720p H.264 must beat 1080p YUYV, and 30fps must beat 5fps within the same tier
+	caps := []FormatCapability{
+		{Format: "YUYV", Width: 1920, Height: 1080, FPS: 30},
+		{Format: "H264", Width: 1280, Height: 720, FPS: 5},
+		{Format: "H264", Width: 1280, Height: 720, FPS: 30},
+	}
+	best := DetermineBestFormat(caps, nil, 1920, 1080, 30)
+	if best.Format != "H264" || best.FPS != 30 {
+		t.Errorf("DetermineBestFormat = %+v, want H264 @ 30fps", best)
+	}
+}

@@ -88,9 +88,13 @@ func runNetworkSetup() error {
 		network.ConfigureFirewall(os.Getenv("FRAMEFLOW_ROLE"))
 	}
 
-	if os.Getenv("FRAMEFLOW_ROLE") == "CLIENT" {
-		network.CreateAPProfile("", "")
-		network.CreateManagedProfile("", "", 0)
+	if os.Getenv("FRAMEFLOW_ROLE") != "SERVER" {
+		if err := network.CreateWifiProfiles("", "", "", ""); err != nil {
+			sysutils.Warning("Failed to create Wi-Fi profiles: %v", err)
+		}
+		if err := network.CreateNetworkProfiles("", "", "", "", ""); err != nil {
+			sysutils.Warning("Failed to create wired network profiles: %v", err)
+		}
 	}
 
 	if sysutils.AskConfirmation("Enable network settings and reload systemd?") {

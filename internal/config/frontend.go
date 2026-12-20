@@ -253,8 +253,15 @@ func LoadBackendConfig(customPath string) *BackendConfig {
 					for _, o := range origins {
 						trimmed := strings.TrimSpace(o)
 						trimmed = trimQuotes(trimmed)
-						if trimmed != "" {
+						if trimmed == "" {
+							continue
+						}
+						// gin-contrib/cors panics if an origin lacks "*", "http://", or "https://".
+						// Expand legacy bare host entries (e.g. "127.0.0.1") to both schemes.
+						if trimmed == "*" || strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") || strings.Contains(trimmed, "*") {
 							config.AllowedOrigins = append(config.AllowedOrigins, trimmed)
+						} else {
+							config.AllowedOrigins = append(config.AllowedOrigins, "http://"+trimmed, "https://"+trimmed)
 						}
 					}
 				} else if strings.HasPrefix(key, "bkend_user") {

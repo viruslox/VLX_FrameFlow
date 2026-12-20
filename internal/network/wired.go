@@ -123,23 +123,23 @@ IP_CMD="${IP_CMD:-$(command -v ip)}"
 
 if [ "$IFACE" = "%s" ]; then
     RULES=$("$IP_CMD" rule show)
-    while IFS= read -r line || [ -n "$line" ]; do
+    printf '%%s\n' "$RULES" | while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             *"lookup %s"*) "$IP_CMD" rule del lookup %s 2>/dev/null ;;
             *"310%s:"*) "$IP_CMD" rule del priority 310%s 2>/dev/null ;;
         esac
-    done <<< "$RULES"
+    done
 
     RULES6=$("$IP_CMD" -6 rule show)
-    while IFS= read -r line || [ -n "$line" ]; do
+    printf '%%s\n' "$RULES6" | while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             *"lookup %s"*) "$IP_CMD" -6 rule del lookup %s 2>/dev/null ;;
             *"310%s:"*) "$IP_CMD" -6 rule del priority 310%s 2>/dev/null ;;
         esac
-    done <<< "$RULES6"
+    done
 
     MPTCP_ENDPOINTS=$("$IP_CMD" mptcp endpoint show)
-    while IFS= read -r line || [ -n "$line" ]; do
+    printf '%%s\n' "$MPTCP_ENDPOINTS" | while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             *"dev $IFACE"*)
                 rest="${line#*id }"
@@ -149,10 +149,10 @@ if [ "$IFACE" = "%s" ]; then
                 fi
                 ;;
         esac
-    done <<< "$MPTCP_ENDPOINTS"
+    done
 
     MPTCP6_ENDPOINTS=$("$IP_CMD" -6 mptcp endpoint show)
-    while IFS= read -r line || [ -n "$line" ]; do
+    printf '%%s\n' "$MPTCP6_ENDPOINTS" | while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             *"dev $IFACE"*)
                 rest="${line#*id }"
@@ -162,7 +162,7 @@ if [ "$IFACE" = "%s" ]; then
                 fi
                 ;;
         esac
-    done <<< "$MPTCP6_ENDPOINTS"
+    done
     "$IP_CMD" route flush table %s 2>/dev/null
     "$IP_CMD" -6 route flush table %s 2>/dev/null
 fi

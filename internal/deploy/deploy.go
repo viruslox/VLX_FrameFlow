@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -268,13 +269,17 @@ func RunDoctor(opts Options, role Role, serviceUser string, isUpdate bool) []Fin
 		if raw, err := os.ReadFile(fePath); err == nil {
 			for _, line := range strings.Split(string(raw), "\n") {
 				t := strings.TrimSpace(line)
-				if strings.HasPrefix(t, "bind_address=") && (strings.HasSuffix(t, "=0.0.0.0") || strings.HasSuffix(t, "=::")) {
-					findings = append(findings, Finding{
-						Severity: SeverityWarn,
-						Area:     "security",
-						Message:  "SERVER frontend.settings binds to 0.0.0.0/:: (recommended: 127.0.0.1)",
-						Hint:     "Set bind_address=127.0.0.1 in " + fePath,
-					})
+				if idx := strings.IndexByte(t, '='); idx > 0 && !strings.HasPrefix(t, "#") {
+					k := strings.TrimSpace(t[:idx])
+					v := strings.Trim(strings.TrimSpace(t[idx+1:]), "\"'")
+					if k == "bind_address" && (v == "0.0.0.0" || v == "::") {
+						findings = append(findings, Finding{
+							Severity: SeverityWarn,
+							Area:     "security",
+							Message:  "SERVER frontend.settings binds to 0.0.0.0/:: (recommended: 127.0.0.1)",
+							Hint:     "Set bind_address=127.0.0.1 in " + fePath,
+						})
+					}
 				}
 			}
 		}
@@ -404,6 +409,45 @@ func RunDoctor(opts Options, role Role, serviceUser string, isUpdate bool) []Fin
 				_ = os.RemoveAll(tmpDir)
 			}
 		}
+	} else {
+		// CLIENT-specific Doctor checks: user systemd units + legacy ChatBridge GPS URL check
+		effUser := serviceUser
+		if effUser == "" {
+			if detected, _ := sysutils.GetInstalledUser(); detected != "" && detected != "root" {
+				effUser = detected
+			} else {
+				effUser = "frameflow"
+			}
+		}
+		userSystemdDir := clientUserSystemdDir(effUser)
+		checkUnitDrift(&findings, filepath.Join(userSystemdDir, "frameflow-backend.service"),
+			GenerateClientBackendSystemdUnit(opts.BaseDir))
+		if _, err := os.Stat(filepath.Join(opts.BaseDir, "bin", "vlx_frontend")); err == nil {
+			checkUnitDrift(&findings, filepath.Join(userSystemdDir, "frameflow-frontend.service"),
+				GenerateClientFrontendSystemdUnit(opts.BaseDir))
+		}
+		// Warn if frameflow.settings still points gps_target_url at the legacy ChatBridge :8000/api/gps endpoint
+		ffSettings := filepath.Join(etcDir, "frameflow.settings")
+		if raw, err := os.ReadFile(ffSettings); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				t := strings.TrimSpace(line)
+				if strings.HasPrefix(t, "#") {
+					continue
+				}
+				if idx := strings.IndexByte(t, '='); idx > 0 {
+					k := strings.TrimSpace(t[:idx])
+					v := strings.Trim(strings.TrimSpace(t[idx+1:]), "\"'")
+					if strings.EqualFold(k, "gps_target_url") && strings.Contains(v, "/api/gps") {
+						findings = append(findings, Finding{
+							Severity: SeverityWarn,
+							Area:     "config",
+							Message:  fmt.Sprintf("gps_target_url (%s) points to legacy ChatBridge GPS endpoint", v),
+							Hint:     "Migrate gps_target_url to VLX_PathFlow (e.g. http://<server-tun-ip>:8010/api/v1/ingest/osmand) in " + ffSettings,
+						})
+					}
+				}
+			}
+		}
 	}
 
 	// 5. TLS certificate validity & expiration check (both roles)
@@ -492,8 +536,93 @@ func askConfirm(prompt string, autoYes bool) bool {
 	return ans == "y" || ans == "yes" || ans == "s" || ans == "si"
 }
 
+func clientUserSystemdDir(targetUser string) string {
+	homeDir := filepath.Join("/home", targetUser)
+	if u, err := user.Lookup(targetUser); err == nil && u.HomeDir != "" {
+		homeDir = u.HomeDir
+	}
+	return filepath.Join(homeDir, ".config", "systemd", "user")
+}
+
+func shellQuoteArg(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func runUserSystemctl(targetUser string, args ...string) error {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = shellQuoteArg(a)
+	}
+	cmdStr := "XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus systemctl --user " + strings.Join(quoted, " ")
+	return exec.Command("su", "-", targetUser, "-c", cmdStr).Run()
+}
+
+func runUserJournalctl(targetUser, unit string) string {
+	cmdStr := "XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus journalctl --user -u " + shellQuoteArg(unit) + " -n 20 --no-pager"
+	out, _ := exec.Command("su", "-", targetUser, "-c", cmdStr).CombinedOutput()
+	return string(out)
+}
+
 func isServiceActive(unit string) bool {
 	return exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil
+}
+
+func isUserServiceActive(targetUser, unit string) bool {
+	return runUserSystemctl(targetUser, "is-active", "--quiet", unit) == nil
+}
+
+func clientStopOrder() []string {
+	return []string{
+		"frameflow-frontend.service",
+		"frameflow-backend.service",
+		"frameflow-gps-sender.service",
+		"frameflow-gpsd.service",
+		"frameflow-mptcp-proxy.service",
+		"frameflow-mlvpn.service",
+		"frameflow-mediamtx.service",
+	}
+}
+
+func stopUserServices(targetUser string, units []string) []string {
+	var stopped []string
+	for _, u := range units {
+		if isUserServiceActive(targetUser, u) {
+			fmt.Printf("Stopping user service %s (%s)...\n", u, targetUser)
+			if err := runUserSystemctl(targetUser, "stop", u); err != nil {
+				fmt.Printf("  Warning: failed to stop %s: %v\n", u, err)
+			} else {
+				stopped = append(stopped, u)
+			}
+		}
+	}
+	return stopped
+}
+
+func startAndVerifyUserServices(targetUser string, units []string) error {
+	var failed []string
+	for _, u := range units {
+		fmt.Printf("Starting user service %s (%s)...\n", u, targetUser)
+		if err := runUserSystemctl(targetUser, "start", u); err != nil {
+			fmt.Printf("  [ERROR] Failed to start %s: %v\n", u, err)
+			failed = append(failed, u)
+		}
+	}
+	if len(units) > 0 {
+		time.Sleep(2 * time.Second)
+	}
+	for _, u := range units {
+		if !isUserServiceActive(targetUser, u) {
+			fmt.Printf("  [ERROR] %s is NOT active after start! Last journal lines:\n", u)
+			fmt.Println(runUserJournalctl(targetUser, u))
+			failed = append(failed, u)
+		} else {
+			fmt.Printf("  [OK] %s is active.\n", u)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("one or more client user services failed to start cleanly")
+	}
+	return nil
 }
 
 // discoverServerStopOrder lists ALL FrameFlow Server services in safe reverse stop order
@@ -583,7 +712,7 @@ func Run(opts Options) error {
 	fmt.Println("====================================================")
 
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("deploy must be run as root (switch to root with 'su -' and run ./deploy)")
+		return fmt.Errorf("deploy must be run as root (switch to root with 'su -' and run /path/to/VLX_FrameFlow/deploy)")
 	}
 
 	isUpdate, detectedRole, existingUser := DetectEnvironment(opts.BaseDir, opts.SystemdDir)
@@ -627,16 +756,30 @@ func Run(opts Options) error {
 
 	isServer := role == RoleServer
 	var stopOrder []string
+	clientUser := existingUser
+	if clientUser == "" {
+		if detected, _ := sysutils.GetInstalledUser(); detected != "" && detected != "root" {
+			clientUser = detected
+		} else {
+			clientUser = "frameflow"
+		}
+	}
 	if isServer {
 		stopOrder = discoverServerStopOrder()
 	} else {
-		stopOrder = []string{"frameflow-frontend.service", "frameflow-backend.service"}
+		stopOrder = clientStopOrder()
 	}
 
 	activeBefore := []string{}
 	for _, u := range stopOrder {
-		if isServiceActive(u) {
-			activeBefore = append(activeBefore, u)
+		if isServer {
+			if isServiceActive(u) {
+				activeBefore = append(activeBefore, u)
+			}
+		} else if isUpdate {
+			if isUserServiceActive(clientUser, u) {
+				activeBefore = append(activeBefore, u)
+			}
 		}
 	}
 
@@ -645,7 +788,11 @@ func Run(opts Options) error {
 	if len(activeBefore) > 0 {
 		fmt.Printf("  Stop before:     %s\n", strings.Join(activeBefore, ", "))
 	}
-	fmt.Println("  Update/Install:  arch-matched binaries, PKI, merged *.settings (0600), peers.yaml (0640), hardened systemd units")
+	if isServer {
+		fmt.Println("  Update/Install:  arch-matched binaries, PKI, merged *.settings (0600), peers.yaml (0640), hardened systemd units")
+	} else {
+		fmt.Println("  Update/Install:  arch-matched binaries, merged *.settings (0600), user systemd units (~/.config/systemd/user/)")
+	}
 	if !opts.NoStart {
 		fmt.Println("  After deploy:    reload systemd, restart all previously active services & verify health")
 	}
@@ -659,8 +806,14 @@ func Run(opts Options) error {
 	wasActive := map[string]bool{}
 	if isUpdate {
 		fmt.Println("\n--- Stopping All Active FrameFlow Services ---")
-		for _, u := range stopServices(stopOrder) {
-			wasActive[u] = true
+		if isServer {
+			for _, u := range stopServices(stopOrder) {
+				wasActive[u] = true
+			}
+		} else {
+			for _, u := range stopUserServices(clientUser, stopOrder) {
+				wasActive[u] = true
+			}
 		}
 	}
 
@@ -673,6 +826,8 @@ func Run(opts Options) error {
 
 	if isServer {
 		syncServerSystemdUnitsLive(opts.BaseDir, opts.SystemdDir, selectedUser)
+	} else {
+		syncClientSystemdUnitsLive(opts.BaseDir, selectedUser)
 	}
 
 	// Stage 5: Post-flight Doctor + Start Services
@@ -709,14 +864,21 @@ func Run(opts Options) error {
 		}
 	} else {
 		var toStart []string
-		for i := len(stopOrder) - 1; i >= 0; i-- {
-			if wasActive[stopOrder[i]] {
-				toStart = append(toStart, stopOrder[i])
+		if isUpdate && len(wasActive) > 0 {
+			for i := len(stopOrder) - 1; i >= 0; i-- {
+				if wasActive[stopOrder[i]] {
+					toStart = append(toStart, stopOrder[i])
+				}
+			}
+		} else {
+			toStart = []string{"frameflow-backend.service"}
+			if _, err := os.Stat(filepath.Join(clientUserSystemdDir(selectedUser), "frameflow-frontend.service")); err == nil {
+				toStart = append(toStart, "frameflow-frontend.service")
 			}
 		}
 		if len(toStart) > 0 {
-			fmt.Println("\n--- Restarting Client Services ---")
-			if err := startAndVerifyServices(toStart); err != nil {
+			fmt.Println("\n--- Starting Client User Services ---")
+			if err := startAndVerifyUserServices(selectedUser, toStart); err != nil {
 				return err
 			}
 		}

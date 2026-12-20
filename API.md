@@ -10,7 +10,7 @@ VLX FrameFlow manages the edge SBC operations (cameras, bonding, telemetry) and 
 
 The FrameFlow Server (running on the VPS) exposes a relay API that securely forwards requests over the MLVPN tunnel to the Client (SBC). ChatBridge uses this to trigger commands without needing direct access to the SBC.
 
-**Base Relay URL:** `http://127.0.0.1:9090/api/v1/relay/`
+**Base Relay URL:** `https://127.0.0.1:9090/api/v1/relay/` (falls back to `http://` only if `certs/server.{crt,key}` are absent)
 
 The URL pattern is `/api/v1/relay/<module>/<action>`.
 
@@ -19,7 +19,7 @@ The URL pattern is `/api/v1/relay/<module>/<action>`.
 | Module | Action | Purpose |
 | :--- | :--- | :--- |
 | `cameraman` | `/start` | Starts the camera capture and SRT encoding loop. Accepts JSON payload `{"device":"V1A1"}` (1-based video/audio index; `V0A1` is audio-only with placeholder video). |
-| `cameraman` | `/stop` | Stops camera capture. Accepts JSON payload `{"slot":"01"}` (or `"00"` for audio-only slot). |
+| `cameraman` | `/stop` | Stops camera capture. Accepts JSON payload `{"slot":"01"}` (`01`–`99`; slot `"00"` is reserved). |
 | `cameraman` | `/status` | Returns the status of the cameraman service. |
 | `cameraman` | `/list-dev` | Returns available V4L2 video devices on the SBC. |
 | `mediamtx` | `/start` | Starts the internal MediaMTX instance (wificam RTMP ingest). |
@@ -51,7 +51,7 @@ You can trigger any of these endpoints using ChatBridge's `webhook` transport in
     {
       "transport": "webhook",
       "method": "POST",
-      "url": "http://127.0.0.1:9090/api/v1/relay/cameraman/start",
+      "url": "https://127.0.0.1:9090/api/v1/relay/cameraman/start",
       "payload": {
         "device": "V1A1"
       }
@@ -68,7 +68,7 @@ You can trigger any of these endpoints using ChatBridge's `webhook` transport in
     {
       "transport": "webhook",
       "method": "POST",
-      "url": "http://127.0.0.1:9090/api/v1/relay/frameflow/ap/start"
+      "url": "https://127.0.0.1:9090/api/v1/relay/frameflow/ap/start"
     }
   ]
 }
@@ -82,7 +82,7 @@ You can trigger any of these endpoints using ChatBridge's `webhook` transport in
     {
       "transport": "webhook",
       "method": "POST",
-      "url": "http://127.0.0.1:9090/api/v1/relay/gps/stop"
+      "url": "https://127.0.0.1:9090/api/v1/relay/gps/stop"
     }
   ]
 }

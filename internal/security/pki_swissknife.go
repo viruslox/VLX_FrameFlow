@@ -215,7 +215,7 @@ func InstallPKISwissKnife(toolDir, pkiDir, ownerUser string) error {
 
 	gitDir := filepath.Join(toolDir, ".git")
 	if _, err := os.Stat(gitDir); err == nil {
-		cmd := exec.Command("git", "-C", toolDir, "pull", "--ff-only")
+		cmd := exec.Command("git", "-c", "safe.directory="+toolDir, "-C", toolDir, "pull", "--ff-only")
 		if out, pullErr := cmd.CombinedOutput(); pullErr != nil {
 			return fmt.Errorf("git pull PKI_SwissKnife failed: %v (%s)", pullErr, strings.TrimSpace(string(out)))
 		}

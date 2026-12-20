@@ -3,6 +3,7 @@ package sysutils
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -162,8 +163,7 @@ func SetupMaintenanceCron() error {
 func InstallShadowsocks() error {
 	Info("Installing Shadowsocks...")
 
-	out, _ := RunCommand(10*time.Second, "command", "-v", "ss-server")
-	if out != "" {
+	if p, err := exec.LookPath("ss-server"); err == nil && p != "" {
 		Success("Shadowsocks is already installed.")
 		return nil
 	}
@@ -209,8 +209,7 @@ func InstallShadowsocks() error {
 func InstallMlvpn() error {
 	Info("Installing MLVPN...")
 
-	out, _ := RunCommand(10*time.Second, "command", "-v", "mlvpn")
-	if out != "" {
+	if p, err := exec.LookPath("mlvpn"); err == nil && p != "" {
 		Success("MLVPN is already installed.")
 		return nil
 	}

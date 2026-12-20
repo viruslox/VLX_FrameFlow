@@ -57,6 +57,7 @@ func getAccesspointPass() string {
 		var newLines []string
 		var foundPass string
 		var passFound bool
+		var generatedNew bool
 
 		lines := strings.Split(string(data), "\n")
 		for _, line := range lines {
@@ -70,6 +71,7 @@ func getAccesspointPass() string {
 					newLines = append(newLines, line)
 				} else {
 					foundPass = generateSecurePassword()
+					generatedNew = true
 					newLines = append(newLines, fmt.Sprintf(`AP_PASSWORD="%s"`, foundPass))
 				}
 			} else {
@@ -79,9 +81,9 @@ func getAccesspointPass() string {
 
 		if passFound {
 			if foundPass != "" {
-				// If we generated a new password because it was empty, write it back
-				if len(lines) > 0 {
-					os.WriteFile(settingsPath, []byte(strings.Join(newLines, "\n")), 0644)
+				// Only rewrite frameflow.settings if we actually generated a new password
+				if generatedNew && len(lines) > 0 {
+					_ = os.WriteFile(settingsPath, []byte(strings.Join(newLines, "\n")), 0600)
 				}
 				return foundPass
 			}
@@ -90,7 +92,7 @@ func getAccesspointPass() string {
 			foundPass = generateSecurePassword()
 			newLines = append(newLines, fmt.Sprintf(`AP_PASSWORD="%s"`, foundPass))
 			if len(lines) > 0 {
-				os.WriteFile(settingsPath, []byte(strings.Join(newLines, "\n")), 0644)
+				_ = os.WriteFile(settingsPath, []byte(strings.Join(newLines, "\n")), 0600)
 			}
 			return foundPass
 		}
@@ -98,7 +100,7 @@ func getAccesspointPass() string {
 
 	// Fallback to generating if the file doesn't exist
 	pass := generateSecurePassword()
-	os.WriteFile(settingsPath, []byte(fmt.Sprintf(`AP_PASSWORD="%s"`+"\n", pass)), 0644)
+	_ = os.WriteFile(settingsPath, []byte(fmt.Sprintf(`AP_PASSWORD="%s"`+"\n", pass)), 0600)
 	return pass
 }
 
@@ -176,7 +178,7 @@ WiFiPowerSave=disable
 	filename := fmt.Sprintf("40-%s-ap.network", iface)
 	filePath := filepath.Join(apProfileDir, filename)
 
-	err = os.WriteFile(filePath, []byte(content), 0644)
+	err = os.WriteFile(filePath, []byte(content), 0600)
 	if err != nil {
 		return fmt.Errorf("failed to write ap profile: %w", err)
 	}
@@ -213,7 +215,7 @@ wpa_group_rekey=86400
 
 	filePath := filepath.Join(hostapdDir, "hostapd.conf")
 
-	err = os.WriteFile(filePath, []byte(content), 0644)
+	err = os.WriteFile(filePath, []byte(content), 0600)
 	if err != nil {
 		return fmt.Errorf("failed to write hostapd config: %w", err)
 	}

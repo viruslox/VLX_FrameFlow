@@ -196,5 +196,13 @@ func AccesspointStatus() (string, error) {
 	if err != nil {
 		return "error", fmt.Errorf("failed to get AP status: %w, output: %s", err, out)
 	}
-	return strings.TrimSpace(out), nil
+	// _ap_system_ops status prints log lines before the final status token ("active"/"inactive").
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" {
+			return line, nil
+		}
+	}
+	return "inactive", nil
 }

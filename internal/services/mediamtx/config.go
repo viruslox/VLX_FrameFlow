@@ -31,6 +31,6 @@ func GenerateConfig() error {
 		content, _ = os.ReadFile(filepath.Join("config", templateName)) // Fallback for tests
 	}
 
-	os.MkdirAll(filepath.Join(vlxSuiteDir, "etc"), 0755)
-	return os.WriteFile(configPath, content, 0644)
+	os.MkdirAll(filepath.Join(vlxSuiteDir, "etc"), 0750)
+	return os.WriteFile(configPath, content, 0600)
 }

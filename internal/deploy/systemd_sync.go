@@ -126,6 +126,127 @@ WantedBy=multi-user.target
 `, targetUser, targetUser, suiteDir, suiteDir, suiteDir, suiteDir)
 }
 
+// GenerateClientBackendSystemdUnit renders the systemd --user unit
+// for the VLX_FrameFlow Client API on SBCs (VLX_FrameFlow api start).
+func GenerateClientBackendSystemdUnit(suiteDir string) string {
+	if suiteDir == "" {
+		suiteDir = "/opt/VLX_FrameFlow"
+	}
+	return fmt.Sprintf(`[Unit]
+Description=VLX FrameFlow Backend API Service
+
+[Service]
+Type=simple
+WorkingDirectory=%s
+Environment="VLXsuite_DIR=%s"
+Environment="GIN_MODE=release"
+ExecStart=%s/bin/VLX_FrameFlow api start
+ExecStop=%s/bin/VLX_FrameFlow api stop
+TimeoutStopSec=10
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+`, suiteDir, suiteDir, suiteDir, suiteDir)
+}
+
+// GenerateClientFrontendSystemdUnit renders the systemd --user unit
+// for the VLX_FrameFlow Client Web Control Panel on SBCs (vlx_frontend).
+func GenerateClientFrontendSystemdUnit(suiteDir string) string {
+	if suiteDir == "" {
+		suiteDir = "/opt/VLX_FrameFlow"
+	}
+	return fmt.Sprintf(`[Unit]
+Description=VLX FrameFlow GUI
+
+[Service]
+Type=exec
+WorkingDirectory=%s
+Environment="VLXsuite_DIR=%s"
+Environment="GIN_MODE=release"
+ExecStart=%s/bin/vlx_frontend %s/etc/frontend.settings
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`, suiteDir, suiteDir, suiteDir, suiteDir)
+}
+
+// SyncClientSystemdUnitsInDir synchronizes VLX_FrameFlow Client user systemd units
+// (frameflow-backend.service and frameflow-frontend.service) inside userSystemdDir
+// (typically ~/.config/systemd/user).
+func SyncClientSystemdUnitsInDir(suiteDir, userSystemdDir string) ([]SyncedUnitResult, error) {
+	if suiteDir == "" {
+		suiteDir = "/opt/VLX_FrameFlow"
+	}
+	var results []SyncedUnitResult
+	record := func(name, path, content string) error {
+		st, ch, err := SyncSystemdUnitFile(path, content)
+		if err != nil {
+			return fmt.Errorf("sync %s: %w", name, err)
+		}
+		results = append(results, SyncedUnitResult{Name: name, Path: path, Status: st, Changed: ch})
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(suiteDir, "bin", "VLX_FrameFlow")); err == nil {
+		if err := record(
+			"frameflow-backend.service",
+			filepath.Join(userSystemdDir, "frameflow-backend.service"),
+			GenerateClientBackendSystemdUnit(suiteDir),
+		); err != nil {
+			return results, err
+		}
+	}
+	if _, err := os.Stat(filepath.Join(suiteDir, "bin", "vlx_frontend")); err == nil {
+		if err := record(
+			"frameflow-frontend.service",
+			filepath.Join(userSystemdDir, "frameflow-frontend.service"),
+			GenerateClientFrontendSystemdUnit(suiteDir),
+		); err != nil {
+			return results, err
+		}
+	}
+	return results, nil
+}
+
+// syncClientSystemdUnitsLive installs/updates ~/.config/systemd/user units for the
+// target user on CLIENT hosts, fixes ownership, and reloads the user systemd daemon.
+func syncClientSystemdUnitsLive(suiteDir, targetUser string) {
+	if suiteDir == "" {
+		suiteDir = "/opt/VLX_FrameFlow"
+	}
+	targetUser = strings.Trim(strings.TrimSpace(targetUser), "\"'")
+	if targetUser == "" || targetUser == "root" {
+		if detected, _ := sysutils.GetInstalledUser(); detected != "" {
+			targetUser = strings.Trim(strings.TrimSpace(detected), "\"'")
+		}
+	}
+	if targetUser == "" || targetUser == "root" {
+		targetUser = "frameflow"
+	}
+	userSystemdDir := clientUserSystemdDir(targetUser)
+	results, err := SyncClientSystemdUnitsInDir(suiteDir, userSystemdDir)
+	if err != nil {
+		sysutils.Warning("Client user systemd unit sync finished with error: %v", err)
+	}
+	anyChanged := false
+	for _, r := range results {
+		sysutils.Info("User systemd unit %s (%s): %s", r.Name, r.Path, r.Status)
+		if r.Changed {
+			anyChanged = true
+		}
+	}
+	// Ensure ~/.config/systemd/user and unit files belong to targetUser
+	_, _ = sysutils.RunCommand(10*time.Second, "chown", "-R", fmt.Sprintf("%s:%s", targetUser, targetUser), filepath.Dir(filepath.Dir(userSystemdDir)))
+	if anyChanged {
+		if err := runUserSystemctl(targetUser, "daemon-reload"); err != nil {
+			sysutils.Warning("systemctl --user daemon-reload failed for %s: %v", targetUser, err)
+		}
+	}
+}
+
 // SyncSystemdUnitFile compares content against unitPath and atomically writes
 // the unit file (0644) only if missing or changed.
 func SyncSystemdUnitFile(unitPath, content string) (status string, changed bool, err error) {
@@ -303,8 +424,7 @@ func syncServerSystemdUnitsLive(suiteDir, systemdDir, targetUser string) {
 	if targetUser == "" || targetUser == "root" {
 		targetUser = "frameflow"
 	}
-	mlvpnBin, _ := sysutils.RunCommand(5*time.Second, "command", "-v", "mlvpn")
-	mlvpnBin = strings.TrimSpace(mlvpnBin)
+	mlvpnBin, _ := exec.LookPath("mlvpn")
 	if mlvpnBin == "" {
 		mlvpnBin = "/usr/local/sbin/mlvpn"
 	}

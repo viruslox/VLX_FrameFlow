@@ -2,9 +2,12 @@ package cmd
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -88,7 +91,20 @@ var apiStartCmd = &cobra.Command{
 			})
 
 			// Multi-client WS: resolve the peer (by name or slot) to its client
-			// host per connection, then tunnel the upgrade to that SBC's hub.
+			// host per connection, reusing a cached reverse proxy per target host
+			// so http.Transport connections are never leaked on every upgrade.
+			var wsProxyMu sync.Mutex
+			wsProxies := make(map[string]*httputil.ReverseProxy)
+			getWSProxy := func(host string) *httputil.ReverseProxy {
+				wsProxyMu.Lock()
+				defer wsProxyMu.Unlock()
+				if p, ok := wsProxies[host]; ok {
+					return p
+				}
+				p := api.NewClientWSProxyWithTLS(host, clientPort, relayTLS)
+				wsProxies[host] = p
+				return p
+			}
 			r.GET("/ws/:id", func(c *gin.Context) {
 				host, err := api.ResolvePeerClientHostByID(c.Param("id"), clientHost)
 				if err != nil {
@@ -98,7 +114,7 @@ var apiStartCmd = &cobra.Command{
 				// Strip the peer selector: the SBC hub serves /ws, not /ws/<id>.
 				// The ticket query string is preserved.
 				c.Request.URL.Path = "/ws"
-				api.NewClientWSProxyWithTLS(host, clientPort, relayTLS).ServeHTTP(c.Writer, c.Request)
+				getWSProxy(host).ServeHTTP(c.Writer, c.Request)
 			})
 		}
 
@@ -107,11 +123,11 @@ var apiStartCmd = &cobra.Command{
 		if port == "" {
 			port = "9090"
 		}
-		addr := fmt.Sprintf("%s:%s", bindAddr, port)
 		if bindAddr == "" {
 			// Preserve prior default: bind loopback only when no address is set.
-			addr = fmt.Sprintf("127.0.0.1:%s", port)
+			bindAddr = "127.0.0.1"
 		}
+		addr := net.JoinHostPort(bindAddr, port)
 
 		// Resolve cert/key/CA: prefer explicit config, else the standard install
 		// location. When a cert+key are present, serve HTTPS (server-auth TLS,

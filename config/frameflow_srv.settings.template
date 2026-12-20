@@ -28,8 +28,8 @@ MLVPN_KEY=""
 # It is designed to be accessed locally by companion applications (e.g. ChatBridge).
 bind_address="127.0.0.1"
 bind_port="9090"
-# Comma-separated list of allowed CORS origins for the relay API.
-allowed_origins="127.0.0.1"
+# Comma-separated list of allowed CORS origins for the relay API (must include http:// or https:// scheme).
+allowed_origins="http://127.0.0.1,https://127.0.0.1"
 # Optional TLS server certificate and key paths for the relay API.
 server_crt="/opt/VLX_FrameFlow/certs/server.crt"
 server_key="/opt/VLX_FrameFlow/certs/server.key"

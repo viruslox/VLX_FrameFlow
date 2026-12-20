@@ -153,15 +153,20 @@ func TestStartMediaMTX(t *testing.T) {
 	defer func() { runCommandWithEnv = originalRunCommandWithEnv }()
 
 	t.Run("Happy Path", func(t *testing.T) {
+		started := false
 		runCommandWithEnv = func(timeout time.Duration, env []string, name string, args ...string) (string, error) {
 			cmdStr := name + " " + strings.Join(args, " ")
 			if strings.Contains(cmdStr, "systemctl") && strings.Contains(cmdStr, "is-active") {
+				if started {
+					return "active", nil
+				}
 				return "", fmt.Errorf("inactive") // Not active initially
 			}
 			if strings.Contains(cmdStr, "sed -i") {
 				return "", nil
 			}
 			if strings.Contains(cmdStr, "systemctl") && strings.Contains(cmdStr, "start") {
+				started = true
 				return "running", nil
 			}
 			return "", nil
@@ -170,6 +175,20 @@ func TestStartMediaMTX(t *testing.T) {
 		err := Start()
 		if err != nil {
 			t.Errorf("Expected nil error, got %v", err)
+		}
+	})
+
+	t.Run("Inactive After Start Fails", func(t *testing.T) {
+		runCommandWithEnv = func(timeout time.Duration, env []string, name string, args ...string) (string, error) {
+			cmdStr := name + " " + strings.Join(args, " ")
+			if strings.Contains(cmdStr, "systemctl") && strings.Contains(cmdStr, "is-active") {
+				return "", fmt.Errorf("inactive")
+			}
+			return "", nil
+		}
+
+		if err := Start(); err == nil {
+			t.Errorf("Expected error when service is inactive after start")
 		}
 	})
 

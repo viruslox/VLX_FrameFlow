@@ -3,6 +3,7 @@ package network
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -226,15 +227,21 @@ func SetupMptcpProxy() error {
 		EnsureProfileVar(settingsFile, "MPTCP_PROXY_PASS", fmt.Sprintf("\"%s\"", proxyPass))
 	}
 
-	role := os.Getenv("FRAMEFLOW_ROLE")
+	isServer := os.Getenv("FRAMEFLOW_ROLE") == "SERVER"
 
-	os.MkdirAll("/etc/shadowsocks-libev", 0755)
+	os.MkdirAll("/etc/shadowsocks-libev", 0750)
 
 	var serviceFile string
 	var jsonContent string
 	var serviceContent string
 
-	if role == "CLIENT" {
+	targetUser, _ := sysutils.GetInstalledUser()
+	targetUser = strings.Trim(strings.TrimSpace(targetUser), "\"'")
+	if targetUser == "" || targetUser == "root" {
+		targetUser = "frameflow"
+	}
+
+	if !isServer {
 		serviceFile = "/etc/systemd/user/frameflow-mptcp-proxy.service"
 
 		ssIPs := GetProfileVar(settingsFile, "SHADOWSOCKS_SERVER_IPS")
@@ -283,11 +290,6 @@ WantedBy=default.target
 `
 	} else {
 		serviceFile = "/etc/systemd/system/frameflow-mptcp-proxy.service"
-		targetUser, _ := sysutils.GetInstalledUser()
-		targetUser = strings.Trim(strings.TrimSpace(targetUser), "\"'")
-		if targetUser == "" || targetUser == "root" {
-			targetUser = "frameflow"
-		}
 		jsonContent = fmt.Sprintf(`{
     "server":"::",
     "server_port":8388,
@@ -299,29 +301,21 @@ WantedBy=default.target
 }`, proxyPass)
 
 		serviceContent = GenerateMptcpServerService(targetUser)
-
-		_ = os.Chmod("/etc/shadowsocks-libev", 0750)
-		_ = os.WriteFile("/etc/shadowsocks-libev/mptcp.json", []byte(jsonContent), 0640)
-		sysutils.RunCommand(10*time.Second, "chown", fmt.Sprintf("root:%s", targetUser), "/etc/shadowsocks-libev", "/etc/shadowsocks-libev/mptcp.json")
 	}
 
-	if role == "CLIENT" {
-		os.WriteFile("/etc/shadowsocks-libev/mptcp.json", []byte(jsonContent), 0640)
-	}
+	_ = os.Chmod("/etc/shadowsocks-libev", 0750)
+	_ = os.WriteFile("/etc/shadowsocks-libev/mptcp.json", []byte(jsonContent), 0640)
+	sysutils.RunCommand(10*time.Second, "chown", fmt.Sprintf("root:%s", targetUser), "/etc/shadowsocks-libev", "/etc/shadowsocks-libev/mptcp.json")
 
 	os.MkdirAll(filepath.Dir(serviceFile), 0755)
 	os.WriteFile(serviceFile, []byte(serviceContent), 0644)
 
 	sysutils.RunCommand(10*time.Second, "systemctl", "disable", "--now", "shadowsocks-libev.service")
 
-	if role == "SERVER" {
+	if isServer {
 		sysutils.RunCommand(10*time.Second, "systemctl", "daemon-reload")
 		sysutils.RunCommand(10*time.Second, "systemctl", "enable", "frameflow-mptcp-proxy.service")
 	} else {
-		targetUser, _ := sysutils.GetInstalledUser()
-		if targetUser == "" || targetUser == "root" {
-			targetUser = "nobody"
-		}
 		sysutils.RunCommand(10*time.Second, "su", "-", targetUser, "-c", "XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus systemctl --user daemon-reload")
 		sysutils.RunCommand(10*time.Second, "su", "-", targetUser, "-c", "XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus systemctl --user enable frameflow-mptcp-proxy.service")
 	}
@@ -417,24 +411,27 @@ func setupMlvpnBondingLegacy() error {
 	configFile := filepath.Join(configDir, "mlvpn.conf")
 	updownScript := filepath.Join(configDir, "mlvpn_updown.sh")
 
-	role := os.Getenv("FRAMEFLOW_ROLE")
+	isServer := os.Getenv("FRAMEFLOW_ROLE") == "SERVER"
+	effectiveRole := "CLIENT"
+	if isServer {
+		effectiveRole = "SERVER"
+	}
 	vpsIP := GetProfileVar(settingsFile, "MLVPN_SERVER_IP")
 	if vpsIP == "" {
 		vpsIP = "127.0.0.1" // fallback
 	}
 
-	if role == "CLIENT" {
+	if !isServer {
 		id := LoadClientTunnelIdentity(settingsFile)
 		GenerateMlvpnClientConfig(configFile, updownScript, mlvpnKey, vpsIP, id)
 	} else {
-		GenerateMlvpnConfig(configFile, updownScript, mlvpnKey, role, vpsIP)
+		GenerateMlvpnConfig(configFile, updownScript, mlvpnKey, effectiveRole, vpsIP)
 	}
 	os.Chmod(configFile, 0600)
 
 	os.WriteFile(updownScript, []byte(mlvpnUpdownScript), 0700)
 
-	mlvpnBin, _ := sysutils.RunCommand(10*time.Second, "command", "-v", "mlvpn")
-	mlvpnBin = strings.TrimSpace(mlvpnBin)
+	mlvpnBin, _ := exec.LookPath("mlvpn")
 	if mlvpnBin == "" {
 		mlvpnBin = "/usr/local/sbin/mlvpn"
 	}
@@ -445,22 +442,21 @@ func setupMlvpnBondingLegacy() error {
 		targetUser = "nobody"
 	}
 
-	if role == "SERVER" {
-		_ = os.Chmod(configDir, 0750)
-		sysutils.RunCommand(10*time.Second, "chown", "root:root", configDir, configFile, updownScript)
-	} else {
-		sysutils.RunCommand(10*time.Second, "chown", fmt.Sprintf("%s:root", targetUser), configDir, configFile, updownScript)
-	}
+	// Keep /etc/mlvpn, mlvpn.conf, and mlvpn_updown.sh owned by root:root on both
+	// SERVER and CLIENT so mlvpn privsep (running as root) never executes a
+	// user-writable updown script (preventing local privilege escalation).
+	_ = os.Chmod(configDir, 0750)
+	sysutils.RunCommand(10*time.Second, "chown", "root:root", configDir, configFile, updownScript)
 
 	var serviceFile string
-	if role == "SERVER" {
+	if isServer {
 		serviceFile = "/etc/systemd/system/frameflow-mlvpn.service"
 	} else {
 		serviceFile = "/etc/systemd/user/frameflow-mlvpn.service"
 	}
-	GenerateMlvpnService(serviceFile, mlvpnBin, targetUser, configFile, role)
+	GenerateMlvpnService(serviceFile, mlvpnBin, targetUser, configFile, effectiveRole)
 
-	if role == "SERVER" {
+	if isServer {
 		sysutils.RunCommand(10*time.Second, "systemctl", "daemon-reload")
 		sysutils.RunCommand(10*time.Second, "systemctl", "enable", "frameflow-mlvpn.service")
 	} else {
@@ -468,7 +464,7 @@ func setupMlvpnBondingLegacy() error {
 		sysutils.RunCommand(10*time.Second, "su", "-", targetUser, "-c", "XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus systemctl --user enable frameflow-mlvpn.service")
 	}
 
-	if role == "CLIENT" {
+	if !isServer {
 		if u, err := user.Lookup(targetUser); err == nil && u.Gid != "" {
 			confPath := "/etc/sysctl.d/99-ping-frameflow.conf"
 			os.WriteFile(confPath, []byte(fmt.Sprintf("net.ipv4.ping_group_range = %s %s\n", u.Gid, u.Gid)), 0644)
@@ -711,8 +707,7 @@ func setupMlvpnBondingServerMulti(peersPath string) error {
 	}
 	os.WriteFile(updownScript, []byte(mlvpnUpdownScript), 0700)
 
-	mlvpnBin, _ := sysutils.RunCommand(10*time.Second, "command", "-v", "mlvpn")
-	mlvpnBin = strings.TrimSpace(mlvpnBin)
+	mlvpnBin, _ := exec.LookPath("mlvpn")
 	if mlvpnBin == "" {
 		mlvpnBin = "/usr/local/sbin/mlvpn"
 	}

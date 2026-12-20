@@ -16,9 +16,9 @@ func SetupServiceUser(username string, isServer bool) error {
 		username = "frameflow"
 	}
 
-	validUsername := regexp.MustCompile(`^[a-zA-Z0-9]+$`)
+	validUsername := regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_-]*$`)
 	if !validUsername.MatchString(username) {
-		Error("Security: Invalid username '%s' provided. Only alphanumeric characters are allowed.", username)
+		Error("Security: Invalid username '%s' provided. Only alphanumeric, underscore, and hyphen characters are allowed.", username)
 		return fmt.Errorf("invalid username '%s'", username)
 	}
 
@@ -28,8 +28,8 @@ func SetupServiceUser(username string, isServer bool) error {
 
 	_, err := user.Lookup(username)
 	if err != nil {
-		// User doesn't exist, create it
-		_, err := RunCommand(10*time.Second, "adduser", "--home", "/home/"+username, "--shell", "/bin/bash", "--gecos", "VLX FrameFlow tech user", username)
+		// User doesn't exist, create it non-interactively
+		_, err := RunCommand(10*time.Second, "adduser", "--disabled-password", "--home", "/home/"+username, "--shell", "/bin/bash", "--gecos", "VLX FrameFlow tech user", username)
 		if err != nil {
 			return fmt.Errorf("failed to create user %s: %w", username, err)
 		}
@@ -258,9 +258,9 @@ func SetupSudoUser(username, sudoersDir string) error {
 		return fmt.Errorf("sudo configuration is not allowed in SERVER role")
 	}
 
-	validUsername := regexp.MustCompile(`^[a-zA-Z0-9]+$`)
+	validUsername := regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_-]*$`)
 	if !validUsername.MatchString(username) {
-		Error("Security: Invalid username '%s' provided. Only alphanumeric characters are allowed.", username)
+		Error("Security: Invalid username '%s' provided. Only alphanumeric, underscore, and hyphen characters are allowed.", username)
 		return fmt.Errorf("invalid username '%s'", username)
 	}
 
@@ -269,10 +269,6 @@ func SetupSudoUser(username, sudoersDir string) error {
 	if _, err := os.Stat(sudoersDir); os.IsNotExist(err) {
 		Info("Creating sudoers directory: %s", sudoersDir)
 		os.MkdirAll(sudoersDir, 0755)
-	}
-
-	if _, err := os.Stat(sudoFile); err == nil {
-		os.Remove(sudoFile)
 	}
 
 	Info("Setting up sudoers for user: %s", username)
@@ -285,16 +281,36 @@ func SetupSudoUser(username, sudoersDir string) error {
 	// Based on bash output
 	content := fmt.Sprintf("%s ALL=(ALL) NOPASSWD: %s/bin/VLX_FrameFlow, /usr/local/sbin/mlvpn, /usr/sbin/ip, /usr/bin/systemctl restart systemd-networkd.service, /usr/bin/systemctl restart systemd-resolved.service\n", username, vlxSuiteDir)
 
-	err := os.WriteFile(sudoFile, []byte(content), 0440)
+	tmpFile, err := os.CreateTemp(sudoersDir, ".90-vlx-sudoers-*.tmp")
 	if err != nil {
-		return fmt.Errorf("failed to write sudoers file: %w", err)
+		return fmt.Errorf("failed to create temp sudoers file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if err := tmpFile.Chmod(0440); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("failed to chmod temp sudoers file: %w", err)
+	}
+	if _, err := tmpFile.Write([]byte(content)); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("failed to write temp sudoers file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("failed to close temp sudoers file: %w", err)
 	}
 
-	// Verify the syntax of the generated file using visudo
-	_, err = RunCommand(10*time.Second, "visudo", "-c", "-f", sudoFile)
-	if err != nil {
-		Warning("Sudoers syntax check failed!")
+	// Verify syntax before installing into /etc/sudoers.d so a broken file never breaks sudo
+	if _, err = RunCommand(10*time.Second, "visudo", "-c", "-f", tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("sudoers syntax check failed: %w", err)
 	}
+	if err := os.Rename(tmpPath, sudoFile); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("failed to install sudoers file: %w", err)
+	}
+	_ = os.Chmod(sudoFile, 0440)
 
 	return nil
 }
@@ -311,7 +327,10 @@ func GetInstalledUser() (string, error) {
 		if err == nil {
 			parts := strings.SplitN(strings.TrimSpace(out), "=", 2)
 			if len(parts) == 2 {
-				return parts[1], nil
+				val := strings.Trim(strings.TrimSpace(parts[1]), "\"'")
+				if val != "" {
+					return val, nil
+				}
 			}
 		}
 	}

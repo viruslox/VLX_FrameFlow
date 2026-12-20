@@ -341,8 +341,12 @@ func HandleClientReset(c *gin.Context) {
 
 // --- GPS Handlers ---
 func HandleGPSStart(c *gin.Context) {
-	// Fetch the port securely from env or fallback to our safe default
-	gpsPort := os.Getenv("GPSPORT")
+	// Read GPSPORT from frameflow.settings first, falling back to env and 1198.
+	settings := config.LoadSettingsMap("")
+	gpsPort := strings.TrimSpace(settings["GPSPORT"])
+	if gpsPort == "" {
+		gpsPort = strings.TrimSpace(os.Getenv("GPSPORT"))
+	}
 	if gpsPort == "" {
 		gpsPort = "1198"
 	}

@@ -7,26 +7,23 @@ import (
 	"strings"
 )
 
-// AskConfirmation prompts the user for confirmation if FRAMEFLOW_ROLE is SERVER.
-// Returns true if confirmed or if role is not SERVER, false otherwise.
+// AskConfirmation prompts the user for explicit yes/no confirmation on both
+// SERVER and CLIENT roles so destructive operations (e.g. rollback, setup)
+// never run silently without operator consent.
 func AskConfirmation(prompt string) bool {
-	role := os.Getenv("FRAMEFLOW_ROLE")
-	if role == "SERVER" {
-		fmt.Printf("%s (y/N) ", prompt)
-		reader := bufio.NewReader(os.Stdin)
-		input, err := reader.ReadString('\n')
-		if err != nil {
-			Info("Skipping...")
-			return false
-		}
-		input = strings.TrimSpace(input)
-		if input == "y" || input == "Y" {
-			return true
-		}
+	fmt.Printf("%s (y/N) ", prompt)
+	reader := bufio.NewReader(os.Stdin)
+	input, err := reader.ReadString('\n')
+	if err != nil {
 		Info("Skipping...")
 		return false
 	}
-	return true
+	input = strings.TrimSpace(input)
+	if input == "y" || input == "Y" {
+		return true
+	}
+	Info("Skipping...")
+	return false
 }
 
 // AskInput prompts the user for string input.

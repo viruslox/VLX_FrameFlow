@@ -42,8 +42,14 @@ func resolveSuiteDirs() (suiteDir, pkiDir, certsDir, toolDir string) {
 }
 
 func resolveFrameFlowUser() string {
-	if u := strings.TrimSpace(os.Getenv("FRAMEFLOW_USER")); u != "" {
+	if u := strings.Trim(strings.TrimSpace(os.Getenv("FRAMEFLOW_USER")), "\"'"); u != "" {
 		return u
+	}
+	if u, err := sysutils.GetInstalledUser(); err == nil {
+		u = strings.Trim(strings.TrimSpace(u), "\"'")
+		if u != "" && u != "root" {
+			return u
+		}
 	}
 	return "frameflow"
 }
@@ -169,7 +175,10 @@ var pkiMenuCmd = &cobra.Command{
 		if os.Geteuid() == 0 {
 			ownerUser := resolveFrameFlowUser()
 			sysutils.Info("Dropping privileges to %s to launch PKI_SwissKnife.sh...", ownerUser)
-			c := exec.Command("sudo", "-u", ownerUser, "env", "PKI_DIR="+pkiDir, "bash", scriptPath)
+			shellCmd := fmt.Sprintf("PKI_DIR='%s' bash '%s'",
+				strings.ReplaceAll(pkiDir, "'", `'\''`),
+				strings.ReplaceAll(scriptPath, "'", `'\''`))
+			c := exec.Command("su", "-s", "/bin/bash", ownerUser, "-c", shellCmd)
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr

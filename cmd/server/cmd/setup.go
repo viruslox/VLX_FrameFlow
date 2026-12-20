@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"os"
+	"os/exec"
 	"time"
 
 	"github.com/viruslox/vlx_frameflow/internal/network"
@@ -26,10 +26,10 @@ func setupServerComponents() error {
 	sysutils.Info("- 8322/tcp (mediamtx RTSP)")
 	sysutils.Info("- 8189/udp (mediamtx WEBRTC)")
 	sysutils.Info("- 8890/udp (mediamtx SRT)")
-	sysutils.Info("- 5080/udp (MLVPN bonding tunnel)")
+	sysutils.Info("- 5080+/udp (MLVPN bonding tunnels, one port per peer slot)")
 	sysutils.Info("- 8388 (Shadowsocks: MPTCP TCP aggregator)")
 
-	if err := os.MkdirAll("/etc/ufw", 0755); err == nil {
+	if _, err := exec.LookPath("ufw"); err == nil {
 		sysutils.Info("Configuring UFW firewall rules...")
 		sysutils.RunCommand(10*time.Second, "ufw", "allow", "8889/tcp")
 		sysutils.RunCommand(10*time.Second, "ufw", "allow", "8322/tcp")
@@ -38,6 +38,8 @@ func setupServerComponents() error {
 		sysutils.RunCommand(10*time.Second, "ufw", "allow", "5080/udp")
 		sysutils.RunCommand(10*time.Second, "ufw", "allow", "8388")
 		sysutils.Success("Firewall rules applied.")
+	} else {
+		sysutils.Info("UFW not installed; skipping automatic firewall configuration.")
 	}
 
 	return nil

@@ -46,3 +46,12 @@ func TestLoadSettingsMap(t *testing.T) {
 	settings := LoadSettingsMap("")
 	assert.Equal(t, "srt://10.1.10.1:8890", settings["SRT_URL"])
 }
+
+func TestLoadBackendConfigNormalizesBareAllowedOrigins(t *testing.T) {
+	tmpDir := t.TempDir()
+	settingsFile := filepath.Join(tmpDir, "frameflow.settings")
+	require.NoError(t, os.WriteFile(settingsFile, []byte("allowed_origins=\"127.0.0.1,https://makima.example\"\nbkend_user1=\"admin\"\nbkend_pass1=\"secret\"\n"), 0600))
+
+	cfg := LoadBackendConfig(settingsFile)
+	assert.Equal(t, []string{"http://127.0.0.1", "https://127.0.0.1", "https://makima.example"}, cfg.AllowedOrigins)
+}

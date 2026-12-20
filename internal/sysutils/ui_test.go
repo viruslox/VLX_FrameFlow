@@ -15,7 +15,8 @@ func TestAskConfirmation(t *testing.T) {
 		want       bool
 		wantLogged bool
 	}{
-		{"Client Role", "CLIENT", "", true, false},
+		{"Client Role Yes Lower", "CLIENT", "y\n", true, false},
+		{"Client Role No Empty", "CLIENT", "\n", false, true},
 		{"Server Role Yes Lower", "SERVER", "y\n", true, false},
 		{"Server Role Yes Upper", "SERVER", "Y\n", true, false},
 		{"Server Role No Lower", "SERVER", "n\n", false, true},

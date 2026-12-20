@@ -73,8 +73,8 @@ CAM_VIDEO_PRESET="veryfast"
 bind_address="127.0.0.1"
 # Backend API bind port (default: 9090).
 bind_port="9090"
-# Comma-separated list of allowed CORS origins for the API.
-allowed_origins="127.0.0.1"
+# Comma-separated list of allowed CORS origins for the API (must include http:// or https:// scheme).
+allowed_origins="http://127.0.0.1,https://127.0.0.1"
 # Optional TLS server certificate and key paths for the Client API (auto-generated in /opt/VLX_FrameFlow/certs/ if left empty).
 server_crt="/opt/VLX_FrameFlow/certs/server.crt"
 server_key="/opt/VLX_FrameFlow/certs/server.key"

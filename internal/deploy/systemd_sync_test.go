@@ -100,3 +100,30 @@ func TestSyncServerSystemdUnitsInDir_CreatesUpdatesAndIdempotent(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncClientSystemdUnitsInDir(t *testing.T) {
+	suiteDir := t.TempDir()
+	userSysDir := filepath.Join(t.TempDir(), "user")
+	if err := os.MkdirAll(filepath.Join(suiteDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(suiteDir, "bin", "VLX_FrameFlow"), []byte("bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(suiteDir, "bin", "vlx_frontend"), []byte("fe"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := SyncClientSystemdUnitsInDir(suiteDir, userSysDir)
+	if err != nil {
+		t.Fatalf("SyncClientSystemdUnitsInDir failed: %v", err)
+	}
+	if len(res) != 2 {
+		t.Fatalf("expected 2 synced client units, got %d", len(res))
+	}
+	for _, r := range res {
+		if r.Status != "created" || !r.Changed {
+			t.Errorf("expected created/changed for %s, got %+v", r.Name, r)
+		}
+	}
+}
