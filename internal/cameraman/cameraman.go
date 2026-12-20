@@ -25,6 +25,7 @@ import (
 var (
 	db             *sql.DB
 	dbMu           sync.Mutex
+	streamOpMu     sync.Mutex
 	hwEncoderMu    sync.Mutex
 	hwEncoderCache string
 	hwEncoderTried bool
@@ -52,7 +53,7 @@ func initDBLocked() error {
 	}
 
 	dbDir := filepath.Dir(dsn)
-	if err := os.MkdirAll(dbDir, 0755); err != nil {
+	if err := os.MkdirAll(dbDir, 0750); err != nil {
 		return fmt.Errorf("failed to create database directory: %w", err)
 	}
 
@@ -115,13 +116,13 @@ func InitAndResume() {
 		if _, err := db.Exec("UPDATE cameraman_devices SET status='stopped' WHERE status='running'"); err != nil {
 			fmt.Printf("[Cameraman Boot] Failed to clear stale running flags: %v\n", err)
 		}
-		for _, u := range toResume {
-			go func(camID, slot string) {
-				if err := StartStream(camID, slot); err != nil {
-					fmt.Printf("[Cameraman Boot] Auto-start failed %s (slot %s): %v\n", camID, slot, err)
+		go func(units []bootUnit) {
+			for _, u := range units {
+				if err := StartStream(u.camID, u.slot); err != nil {
+					fmt.Printf("[Cameraman Boot] Auto-start failed %s (slot %s): %v\n", u.camID, u.slot, err)
 				}
-			}(u.camID, u.slot)
-		}
+			}
+		}(toResume)
 	}
 }
 
@@ -765,7 +766,16 @@ func ResolveVideoCodec(settings map[string]string, isAudioOnly bool) string {
 	return fmt.Sprintf(`-c:v libx264 -preset %s -tune zerolatency`, preset)
 }
 
+// shellSingleQuote wraps s in POSIX single quotes, escaping any embedded
+// single quotes so MediaMTX runOnInit never expands $, `, ", or whitespace.
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func StartStream(cameraID, slot string) error {
+	streamOpMu.Lock()
+	defer streamOpMu.Unlock()
+
 	_ = ensureDB()
 
 	spec, err := ParseCameraID(cameraID)
@@ -893,7 +903,7 @@ func StartStream(cameraID, slot string) error {
 	// Remote publish path is <CAM_PATH_PREFIX>_<NN> (e.g. cameraman_01) so
 	// rules in the remote MediaMTX and VisionBridge key off a stable slot.
 	remotePath := fmt.Sprintf("%s_%s", pathPrefix, slot)
-	ffmpegStr := fmt.Sprintf(`ffmpeg %s %s %s %s -f mpegts "%s"`, videoInput, audioInput, videoCodec, audioCodec, BuildStreamTarget(srtURL, remotePath))
+	ffmpegStr := fmt.Sprintf(`ffmpeg %s %s %s %s -f mpegts %s`, videoInput, audioInput, videoCodec, audioCodec, shellSingleQuote(BuildStreamTarget(srtURL, remotePath)))
 	payloadData["runOnInit"] = ffmpegStr
 
 	payloadBytes, err := json.Marshal(payloadData)
@@ -957,6 +967,9 @@ func StartStream(cameraID, slot string) error {
 }
 
 func StopStream(slot string) error {
+	streamOpMu.Lock()
+	defer streamOpMu.Unlock()
+
 	_ = ensureDB()
 
 	slot, err := normalizeSlot(slot)

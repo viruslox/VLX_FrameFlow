@@ -294,3 +294,19 @@ func TestResolveVideoCodec(t *testing.T) {
 		})
 	}
 }
+
+func TestShellSingleQuote(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"srt://10.1.10.1:8890?streamid=publish:cameraman_01", `'srt://10.1.10.1:8890?streamid=publish:cameraman_01'`},
+		{`srt://host:8890?streamid=publish:cam:u:p$ss"$(id)`, `'srt://host:8890?streamid=publish:cam:u:p$ss"$(id)'`},
+		{"a'b", `'a'\''b'`},
+	}
+	for _, tt := range tests {
+		if got := shellSingleQuote(tt.in); got != tt.want {
+			t.Errorf("shellSingleQuote(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
