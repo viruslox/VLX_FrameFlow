@@ -2,9 +2,10 @@ package api
 
 import (
 	"encoding/json"
-
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -137,4 +138,55 @@ func TestAPI_RelayDefaultAuthInjection(t *testing.T) {
 	router.ServeHTTP(wExplicit, reqExplicit)
 	assert.Equal(t, http.StatusOK, wExplicit.Code)
 	assert.Equal(t, "Basic Y2FsbGVyOnBhc3M=", seenAuth)
+}
+
+func TestCameramanChunkedJSONAndRelayBodyForwarding(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// 1. Direct chunked request (ContentLength == -1) must still decode JSON body
+	//    instead of failing with "device parameter is required".
+	clientRouter := gin.New()
+	clientRouter.POST("/api/cameraman/start", HandleStreamStart)
+	clientRouter.POST("/api/cameraman/stop", HandleStreamStop)
+	clientRouter.POST("/api/cameraman/status", HandleStreamStatus)
+
+	chunkedReq := httptest.NewRequest(http.MethodPost, "/api/cameraman/start", io.NopCloser(strings.NewReader(`{"device":"INVALID_FMT","slot":"08"}`)))
+	chunkedReq.ContentLength = -1
+	chunkedReq.Header.Set("Content-Type", "application/json")
+	wChunked := httptest.NewRecorder()
+	clientRouter.ServeHTTP(wChunked, chunkedReq)
+	assert.Equal(t, http.StatusBadRequest, wChunked.Code)
+	assert.Contains(t, wChunked.Body.String(), "invalid device parameter format", "chunked JSON payload must be decoded rather than skipped")
+
+	// Empty chunked body on status must not error with "Invalid request body"
+	emptyChunked := httptest.NewRequest(http.MethodPost, "/api/cameraman/status", io.NopCloser(strings.NewReader("")))
+	emptyChunked.ContentLength = -1
+	wEmpty := httptest.NewRecorder()
+	clientRouter.ServeHTTP(wEmpty, emptyChunked)
+	assert.NotEqual(t, http.StatusBadRequest, wEmpty.Code)
+
+	// 2. End-to-end relay POST with JSON body must preserve ContentLength and decode on upstream.
+	var seenLen int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenLen = r.ContentLength
+		clientRouter.ServeHTTP(w, r)
+	}))
+	defer upstream.Close()
+
+	hostPort := upstream.Listener.Addr().String()
+	idx := strings.LastIndex(hostPort, ":")
+	api := NewAPI(NewTicketManager())
+	api.SetRelayTarget(hostPort[:idx], hostPort[idx+1:])
+
+	relayRouter := gin.New()
+	api.RegisterRoutes(relayRouter, true)
+
+	payload := `{"device":"INVALID_FMT","slot":"08"}`
+	relayReq := httptest.NewRequest(http.MethodPost, "/api/v1/relay/cameraman/start", strings.NewReader(payload))
+	relayReq.Header.Set("Content-Type", "application/json")
+	wRelay := httptest.NewRecorder()
+	relayRouter.ServeHTTP(wRelay, relayReq)
+	assert.Equal(t, int64(len(payload)), seenLen)
+	assert.Equal(t, http.StatusBadRequest, wRelay.Code)
+	assert.Contains(t, wRelay.Body.String(), "invalid device parameter format")
 }

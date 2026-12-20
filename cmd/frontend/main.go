@@ -53,12 +53,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to parse backend URL: %v", err)
 	}
-	proxy := httputil.NewSingleHostReverseProxy(targetURL)
-	origDirector := proxy.Director
-	proxy.Director = func(r *http.Request) {
-		origDirector(r)
-		r.Host = targetURL.Host
-	}
 	tlsCfg, err := security.BuildClientTLSConfig(cfg.CACrt, cfg.ClientCrt, cfg.ClientKey)
 	if err != nil {
 		log.Fatalf("Failed to build backend TLS config: %v", err)
@@ -66,10 +60,7 @@ func main() {
 	if cfg.CACrt != "" {
 		log.Printf("Strict TLS verification enabled for backend using CA: %s", cfg.CACrt)
 	}
-	proxy.Transport = &http.Transport{
-		TLSNextProto:    make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-		TLSClientConfig: tlsCfg,
-	}
+	proxy := newBackendProxy(targetURL, tlsCfg, cfg.UseRelay)
 	backendAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", cfg.BackendUser, cfg.BackendPass)))
 
 	d := &dispatcher{cfg: cfg, proxy: proxy, backendAuth: backendAuth}
@@ -95,6 +86,56 @@ type dispatcher struct {
 	cfg         *config.FrontendConfig
 	proxy       *httputil.ReverseProxy
 	backendAuth string
+}
+
+// isSameOriginRequest reports whether the incoming request's Origin header
+// matches the Host the browser connected to. In relay mode (behind Apache on
+// loopback), X-Forwarded-Host is also checked if ProxyPreserveHost is off.
+func isSameOriginRequest(r *http.Request, trustForwardedHost bool) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	originURL, err := url.Parse(origin)
+	if err != nil || originURL.Host == "" {
+		return false
+	}
+	if strings.EqualFold(originURL.Host, r.Host) {
+		return true
+	}
+	if trustForwardedHost {
+		if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
+			firstHost := strings.TrimSpace(strings.Split(xfh, ",")[0])
+			if firstHost != "" && strings.EqualFold(originURL.Host, firstHost) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// newBackendProxy creates the reverse proxy to the local Client API or Server
+// relay. Because r.Host is rewritten to targetURL.Host (e.g. 127.0.0.1:9090),
+// a same-origin browser request (e.g. http://192.168.0.18:8080 -> /api/* or /ws)
+// would otherwise look cross-origin to the backend's CORS and WebSocket Origin
+// checks. Same-origin Origin headers are verified against the incoming Host and
+// stripped; cross-origin Origin headers are preserved so the backend enforces
+// allowed_origins and rejects untrusted origins with 403.
+func newBackendProxy(targetURL *url.URL, tlsCfg *tls.Config, useRelay bool) *httputil.ReverseProxy {
+	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	origDirector := proxy.Director
+	proxy.Director = func(r *http.Request) {
+		if isSameOriginRequest(r, useRelay) {
+			r.Header.Del("Origin")
+		}
+		origDirector(r)
+		r.Host = targetURL.Host
+	}
+	proxy.Transport = &http.Transport{
+		TLSNextProto:    make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
+		TLSClientConfig: tlsCfg,
+	}
+	return proxy
 }
 
 func (d *dispatcher) handle(c *gin.Context) {

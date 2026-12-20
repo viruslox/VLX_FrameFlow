@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -287,6 +288,9 @@ func (a *API) relayTo(c *gin.Context, clientHost, clientPort, path string) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create request"})
 		return
 	}
+	if c.Request.ContentLength > 0 {
+		req.ContentLength = c.Request.ContentLength
+	}
 
 	// Copy end-to-end request headers (skipping RFC 7230 hop-by-hop headers)
 	reqConnTokens := parseConnectionHeaderTokens(c.Request.Header)
@@ -477,14 +481,26 @@ func HandleBondingStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": status})
 }
 
+// bindOptionalCameramanJSON decodes an optional JSON payload into req.
+// Unlike checking ContentLength > 0, checking ContentLength != 0 also supports
+// chunked requests (ContentLength == -1, e.g. from reverse proxies / relays)
+// while treating an empty body (io.EOF) as omitted.
+func bindOptionalCameramanJSON(c *gin.Context, req *CameramanRequest) error {
+	if c.Request.Body == nil || c.Request.ContentLength == 0 {
+		return nil
+	}
+	if err := c.ShouldBindJSON(req); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 // --- Stream (Cameraman) Handlers ---
 func HandleStreamStart(c *gin.Context) {
 	var req CameramanRequest
-	if c.Request.ContentLength > 0 && c.Request.Body != nil {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
-			return
-		}
+	if err := bindOptionalCameramanJSON(c, &req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+		return
 	}
 	if req.Device == "" {
 		req.Device = c.Query("device")
@@ -514,11 +530,9 @@ func HandleStreamStart(c *gin.Context) {
 
 func HandleStreamStop(c *gin.Context) {
 	var req CameramanRequest
-	if c.Request.ContentLength > 0 && c.Request.Body != nil {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
-			return
-		}
+	if err := bindOptionalCameramanJSON(c, &req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+		return
 	}
 	if req.Slot == "" {
 		req.Slot = c.Query("slot")
@@ -542,11 +556,9 @@ func HandleStreamStop(c *gin.Context) {
 
 func HandleStreamStatus(c *gin.Context) {
 	var req CameramanRequest
-	if c.Request.ContentLength > 0 && c.Request.Body != nil {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
-			return
-		}
+	if err := bindOptionalCameramanJSON(c, &req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+		return
 	}
 	if req.Slot == "" {
 		req.Slot = c.Query("slot")

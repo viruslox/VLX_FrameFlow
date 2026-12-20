@@ -35,6 +35,48 @@
   let selectedAudio = $state("auto");  // "auto" = bare V<n> sysfs pairing; "" = None (A0)
   let slotHi = $state("");
   let slotLo = $state("");
+  let slotHiInput = $state(null);
+  let slotLoInput = $state(null);
+
+  // Shorten verbose V4L2/ALSA kernel strings for crisp, compact dropdown menus
+  // while keeping the raw description available in the option/select tooltip.
+  function formatDeviceDesc(rawDesc) {
+    let s = (rawDesc || "").trim();
+    // Drop verbose ALSA subdevice suffix (", device 0: fe470000...")
+    s = s.replace(/,\s*device\s+\d+:.*$/i, "").trim();
+    // Drop trailing USB/platform bus topology "(usb-xhci-hcd...)" / "(platform:...)"
+    s = s.replace(/\s*\((?:usb-[^)]+|platform:[^)]+)\)\s*$/i, "").trim();
+    // Collapse "Short [Long]" ALSA card syntax: prefer descriptive bracketed name,
+    // or deduplicate identical "Analog [Analog]" -> "Analog".
+    const bracketMatch = s.match(/^([^\[]+?)\s*\[([^\]]+)\]$/);
+    if (bracketMatch) {
+      const outer = bracketMatch[1].trim();
+      const inner = bracketMatch[2].trim();
+      if (outer.toLowerCase() === inner.toLowerCase()) {
+        s = outer;
+      } else {
+        s = inner.length >= outer.length ? inner : outer;
+      }
+    }
+    // Collapse V4L2 duplicated "Model Name: Model ..." prefix
+    if (s.includes(":")) {
+      const [head, tail] = s.split(":", 2).map(part => part.trim());
+      if (head && tail && (head.toLowerCase().startsWith(tail.toLowerCase()) || tail.toLowerCase().startsWith(head.toLowerCase()))) {
+        s = head.length >= tail.length ? head : tail;
+      }
+    }
+    if (s.length > 36) {
+      s = s.slice(0, 35).trimEnd() + "…";
+    }
+    return s;
+  }
+
+  function makeDeviceEntry(id, hw, rawDesc) {
+    const fullLabel = `${id} — ${rawDesc} (${hw})`;
+    const shortDesc = formatDeviceDesc(rawDesc);
+    const label = shortDesc ? `${id} — ${shortDesc} (${hw})` : `${id} (${hw})`;
+    return { id, label, fullLabel };
+  }
 
   // Parse active running slots from rawStates['cameraman'] (e.g. "● 01 (V1) - running")
   let activeSlots = $derived.by(() => {
@@ -59,15 +101,46 @@
     return v + a;                      // explicit V<n>A<m>
   }
 
-  // Each NN box accepts a single numeric digit; keep only the last digit typed.
+  // Each NN box accepts a single numeric digit; support pasting two digits and
+  // auto-advancing focus from tens -> units for quick entry.
   function sanitizeDigit(e, which) {
-    const d = (e.target.value.match(/[0-9]/g) || []).join("").slice(-1);
-    if (which === "hi") slotHi = d; else slotLo = d;
-    e.target.value = d;
+    const digits = (e.target.value.match(/[0-9]/g) || []).join("");
+    if (which === "hi" && digits.length >= 2) {
+      slotHi = digits[0];
+      slotLo = digits[1];
+      e.target.value = slotHi;
+      slotLoInput?.focus();
+      return;
+    }
+    const d = digits.slice(-1);
+    if (which === "hi") {
+      slotHi = d;
+      e.target.value = d;
+      if (d) slotLoInput?.focus();
+    } else {
+      slotLo = d;
+      e.target.value = d;
+    }
+  }
+
+  function handleSlotKeydown(e, which) {
+    if (which === "lo" && e.key === "Backspace" && !slotLo) {
+      slotHiInput?.focus();
+    } else if (which === "hi" && e.key === "ArrowRight") {
+      slotLoInput?.focus();
+    } else if (which === "lo" && e.key === "ArrowLeft") {
+      slotHiInput?.focus();
+    }
   }
 
   let selectedCameraId = $derived(buildCameraId(selectedVideo, selectedAudio));
   let slotStr = $derived(`${slotHi}${slotLo}`);
+  let selectedVideoTitle = $derived(videoDevices.find(v => v.id === selectedVideo)?.fullLabel || "None (V0)");
+  let selectedAudioTitle = $derived(
+    selectedAudio === "auto"
+      ? "Auto (sysfs hardware pairing)"
+      : audioDevices.find(a => a.id === selectedAudio)?.fullLabel || "None (A0)"
+  );
 
   const loadMode = async () => {
     // Decide direct vs relay base from the frontend's own /config. In relay
@@ -111,25 +184,19 @@
         if (parsingVideo) {
           const fullMatch = line.match(/^\s*(V\d+)\s*\|\s*([^|]+)\|\s*(.+)$/);
           if (fullMatch) {
-            const id = fullMatch[1].trim();
-            const hw = fullMatch[2].trim();
-            const desc = fullMatch[3].trim();
-            vDevs.push({ id, label: `${id} — ${desc} (${hw})` });
+            vDevs.push(makeDeviceEntry(fullMatch[1].trim(), fullMatch[2].trim(), fullMatch[3].trim()));
           } else {
             const match = line.match(/^\s*(V\d+)\s*\|/);
-            if (match) vDevs.push({ id: match[1], label: match[1] });
+            if (match) vDevs.push({ id: match[1], label: match[1], fullLabel: match[1] });
           }
         }
         if (parsingAudio) {
           const fullMatch = line.match(/^\s*(A\d+)\s*\|\s*([^|]+)\|\s*(.+)$/);
           if (fullMatch) {
-            const id = fullMatch[1].trim();
-            const hw = fullMatch[2].trim();
-            const desc = fullMatch[3].trim();
-            aDevs.push({ id, label: `${id} — ${desc} (${hw})` });
+            aDevs.push(makeDeviceEntry(fullMatch[1].trim(), fullMatch[2].trim(), fullMatch[3].trim()));
           } else {
             const match = line.match(/^\s*(A\d+)\s*\|/);
-            if (match) aDevs.push({ id: match[1], label: match[1] });
+            if (match) aDevs.push({ id: match[1], label: match[1], fullLabel: match[1] });
           }
         }
       }
@@ -251,6 +318,13 @@
     border-radius: 8px;
     padding: 1.5rem;
     box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    min-width: 0;
+    container-type: inline-size;
+  }
+  @media (min-width: 700px) {
+    .module-card-wide {
+      grid-column: span 2;
+    }
   }
   .module-header {
     display: flex;
@@ -282,15 +356,91 @@
     padding: 0.5rem 1rem;
     border-radius: 4px;
     cursor: pointer;
-    transition: background 0.2s;
+    transition: background 0.2s, opacity 0.2s;
   }
-  button:hover { background: #5a5a8a; }
+  button:hover:not(:disabled) { background: #5a5a8a; }
+  button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .cameraman-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+    align-items: end;
+  }
+  @container (min-width: 480px) {
+    .cameraman-controls {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    }
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: #cbd5e1;
+  }
+  .field-hint {
+    color: #94a3b8;
+    font-weight: 400;
+  }
   select {
+    color-scheme: dark;
+    accent-color: #6366f1;
     background: #2a2a4a;
-    color: white;
-    border: 1px solid #4a4a6a;
-    padding: 0.5rem;
-    border-radius: 4px;
+    color: #f8fafc;
+    border: 1px solid #52527a;
+    padding: 0 0.65rem;
+    height: 2.4rem;
+    border-radius: 6px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.88rem;
+  }
+  select:focus-visible {
+    outline: 2px solid #818cf8;
+    outline-offset: 1px;
+    border-color: #818cf8;
+  }
+  .slot-inputs {
+    display: flex;
+    gap: 0.35rem;
+    align-items: center;
+  }
+  .slot-digit {
+    color-scheme: dark;
+    width: 2.4rem;
+    height: 2.4rem;
+    box-sizing: border-box;
+    text-align: center;
+    background: #141428;
+    color: #ffffff;
+    border: 1.5px solid #6366f1;
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 1.15rem;
+    font-weight: 700;
+    padding: 0;
+    transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+  }
+  .slot-digit::placeholder {
+    color: #94a3b8;
+    font-weight: 500;
+    opacity: 0.85;
+  }
+  .slot-digit:focus-visible {
+    outline: none;
+    border-color: #a5b4fc;
+    background: #1c1c38;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.35);
   }
   .console-box {
     background: #000;
@@ -359,7 +509,7 @@
   <h2>Control Panel</h2>
   <div class="module-grid">
     {#each modules as mod}
-      <div class="module-card">
+      <article class="module-card" class:module-card-wide={mod.id === 'cameraman'}>
         <div class="module-header">
           <h3>{mod.name}</h3>
           <div style="display: flex; align-items: center; gap: 0.5rem;">
@@ -389,40 +539,62 @@
           </div>
         {/if}
 
-        <div class="btn-group">
-          {#if mod.id === 'cameraman'}
-            <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:flex-end; margin-bottom:0.4rem;">
-              <label style="display:flex; flex-direction:column; font-size:0.75rem; gap:0.15rem;">
-                Video
-                <select bind:value={selectedVideo}>
-                  <option value="">None (V0)</option>
-                  {#each videoDevices as v (v.id)}
-                    <option value={v.id}>{v.label}</option>
-                  {/each}
-                </select>
-              </label>
-              <label style="display:flex; flex-direction:column; font-size:0.75rem; gap:0.15rem;">
-                Audio
-                <select bind:value={selectedAudio}>
-                  <option value="auto">Auto</option>
-                  <option value="">None (A0)</option>
-                  {#each audioDevices as a (a.id)}
-                    <option value={a.id}>{a.label}</option>
-                  {/each}
-                </select>
-              </label>
-              <label style="display:flex; flex-direction:column; font-size:0.75rem; gap:0.15rem;">
-                Path NN
-                <span style="display:flex; gap:0.2rem;">
-                  <input type="text" inputmode="numeric" maxlength="1" pattern="[0-9]" placeholder="0"
-                    style="width:2ch; text-align:center;" value={slotHi} oninput={(e) => sanitizeDigit(e, 'hi')} />
-                  <input type="text" inputmode="numeric" maxlength="1" pattern="[0-9]" placeholder="0"
-                    style="width:2ch; text-align:center;" value={slotLo} oninput={(e) => sanitizeDigit(e, 'lo')} />
-                </span>
-              </label>
+        {#if mod.id === 'cameraman'}
+          <div class="cameraman-controls">
+            <label class="field">
+              <span>Video</span>
+              <select bind:value={selectedVideo} title={selectedVideoTitle}>
+                <option value="">None (V0)</option>
+                {#each videoDevices as v (v.id)}
+                  <option value={v.id} title={v.fullLabel}>{v.label}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="field">
+              <span>Audio</span>
+              <select bind:value={selectedAudio} title={selectedAudioTitle}>
+                <option value="auto">Auto</option>
+                <option value="">None (A0)</option>
+                {#each audioDevices as a (a.id)}
+                  <option value={a.id} title={a.fullLabel}>{a.label}</option>
+                {/each}
+              </select>
+            </label>
+            <div class="field">
+              <span>Slot NN <span class="field-hint">{slotStr ? `(#${slotStr})` : "(auto)"}</span></span>
+              <div class="slot-inputs" role="group" aria-label="Path slot number">
+                <input
+                  bind:this={slotHiInput}
+                  class="slot-digit"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="2"
+                  pattern="[0-9]"
+                  placeholder="0"
+                  aria-label="Slot tens digit"
+                  value={slotHi}
+                  oninput={(e) => sanitizeDigit(e, 'hi')}
+                  onkeydown={(e) => handleSlotKeydown(e, 'hi')}
+                />
+                <input
+                  bind:this={slotLoInput}
+                  class="slot-digit"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="1"
+                  pattern="[0-9]"
+                  placeholder="1"
+                  aria-label="Slot units digit"
+                  value={slotLo}
+                  oninput={(e) => sanitizeDigit(e, 'lo')}
+                  onkeydown={(e) => handleSlotKeydown(e, 'lo')}
+                />
+              </div>
             </div>
-          {/if}
+          </div>
+        {/if}
 
+        <div class="btn-group">
           {#if mod.id === 'cameraman'}
             <button disabled={!selectedCameraId} title={selectedCameraId ? '' : 'Pick a video and/or audio source'}
               onclick={() => execCommand(mod.name, ep(mod.paths.start), 'Start', { device: selectedCameraId, slot: slotStr })}>Start</button>
@@ -437,7 +609,7 @@
             <button onclick={() => execCommand(mod.name, ep(mod.paths.reset), 'Reset')}>Reset</button>
           {/if}
         </div>
-      </div>
+      </article>
     {/each}
   </div>
 

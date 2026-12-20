@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -64,5 +66,63 @@ func TestDispatcher_AuthBeforePeerLookupAndEmptyCredentialsFailClosed(t *testing
 	rEmpty.ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("empty configured credentials allowed request with status %d, want 401", rr.Code)
+	}
+}
+
+func TestBackendProxy_StripsSameOriginAndPreservesCrossOrigin(t *testing.T) {
+	var seenOrigin string
+	var seenHost string
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenOrigin = r.Header.Get("Origin")
+		seenHost = r.Host
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	targetURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsCfg := &tls.Config{InsecureSkipVerify: true}
+
+	// Direct LAN mode (use_relay=false): same-origin LAN Origin must be stripped
+	directProxy := newBackendProxy(targetURL, tlsCfg, false)
+
+	reqSame := httptest.NewRequest(http.MethodPost, "http://192.168.0.18:8080/api/cameraman/status", nil)
+	reqSame.Host = "192.168.0.18:8080"
+	reqSame.Header.Set("Origin", "http://192.168.0.18:8080")
+	rrSame := httptest.NewRecorder()
+	directProxy.ServeHTTP(rrSame, reqSame)
+	if rrSame.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rrSame.Code)
+	}
+	if seenOrigin != "" {
+		t.Errorf("expected same-origin LAN Origin to be stripped, backend saw %q", seenOrigin)
+	}
+	if seenHost != targetURL.Host {
+		t.Errorf("expected rewritten Host %q, got %q", targetURL.Host, seenHost)
+	}
+
+	// Cross-origin request in direct mode: Origin must be preserved so backend rejects it
+	reqCross := httptest.NewRequest(http.MethodPost, "http://192.168.0.18:8080/api/cameraman/status", nil)
+	reqCross.Host = "192.168.0.18:8080"
+	reqCross.Header.Set("Origin", "https://evil.example")
+	reqCross.Header.Set("X-Forwarded-Host", "evil.example") // must be ignored in direct mode
+	rrCross := httptest.NewRecorder()
+	directProxy.ServeHTTP(rrCross, reqCross)
+	if seenOrigin != "https://evil.example" {
+		t.Errorf("expected cross-origin Origin to be preserved, backend saw %q", seenOrigin)
+	}
+
+	// Relay mode (use_relay=true, behind Apache): X-Forwarded-Host match strips Origin
+	relayProxy := newBackendProxy(targetURL, tlsCfg, true)
+	reqRelay := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/v1/peer/unit/cameraman/status", nil)
+	reqRelay.Host = "127.0.0.1:8080"
+	reqRelay.Header.Set("X-Forwarded-Host", "makima.viruslox.it")
+	reqRelay.Header.Set("Origin", "https://makima.viruslox.it")
+	rrRelay := httptest.NewRecorder()
+	relayProxy.ServeHTTP(rrRelay, reqRelay)
+	if seenOrigin != "" {
+		t.Errorf("expected relay same-origin Origin (via X-Forwarded-Host) to be stripped, backend saw %q", seenOrigin)
 	}
 }
