@@ -60,6 +60,9 @@ type Options struct {
 func DefaultOptions() Options {
 	srcDir := "."
 	if exe, err := os.Executable(); err == nil {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+			exe = resolved
+		}
 		srcDir = filepath.Dir(exe)
 		// If invoked directly from build/deploy_<arch>, resolve repo root as parent
 		if filepath.Base(srcDir) == "build" {

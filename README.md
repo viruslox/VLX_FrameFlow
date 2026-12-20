@@ -120,19 +120,19 @@ cd VLX_FrameFlow
 
 ### Step 2 — Unified Deploy & Doctor (as `root`)
 
-`./build.sh` compiles `build/deploy_amd64`, `build/deploy_arm64`, and copies the matching host architecture binary to `./deploy`. Switch to `root` (e.g. `su -`), enter the repository directory, and run `./deploy` to verify requirements/inconsistencies, auto-detect **Server (VPS)** vs **Client (SBC)** and **Install** vs **Update**, stop running services cleanly, atomically install binaries/configs/PKI/hardened systemd units, and restart services:
+`./build.sh` compiles `build/deploy_amd64`, `build/deploy_arm64`, and copies the matching host architecture binary to `./deploy`. Switch to `root` (e.g. `su -`) and invoke `deploy` directly by its full path (it resolves `build/*_<arch>` and `config/` relative to its own location — no `cd` needed):
 
 ```bash
 # As root:
 # Read-only environment & inconsistency check (Doctor)
-./deploy --check
+/home/<user>/Projects/VLX_FrameFlow/deploy --check
 
 # Interactive install or update (auto-detects role on updates; prompts on fresh hosts)
-./deploy
+/home/<user>/Projects/VLX_FrameFlow/deploy
 
 # Explicit role override (optional)
-./deploy --role server
-./deploy --role client
+/home/<user>/Projects/VLX_FrameFlow/deploy --role server
+/home/<user>/Projects/VLX_FrameFlow/deploy --role client
 ```
 
 Regardless of role, the generated target configuration file in `/opt/VLX_FrameFlow/etc/` is universally named `frameflow.settings` (`0600`). For post-deploy interactive setup menus (OS-on-storage cloning, bonding reconfigure, PKI management), run the installed role binary (`VLX_FrameFlow_SRV` on Server, `VLX_FrameFlow` on Client).
