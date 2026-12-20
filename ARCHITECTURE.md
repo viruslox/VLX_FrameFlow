@@ -185,7 +185,7 @@ The **Server (VPS)** is the sole trust anchor and runs **[PKI_SwissKnife](https:
 
 ### "Build as User, Run as Root"
 
-Unprivileged build (`build.sh`) → root install (`internal/sysutils.InstallBinary()`) places binaries in `/opt/VLX_FrameFlow/bin/` and templates in `/opt/VLX_FrameFlow/etc/`. **Client** services run as `$FRAMEFLOW_USER` under user-space systemd (lingering required); all client CLI modules refuse root. **Server** orchestration requires root and drops privileges for exposed services.
+Unprivileged build (`build.sh`) → root deploy (`./deploy`, `cmd/deploy` + `internal/deploy` + `internal/sysutils.InstallFromDir()`) performs pre-flight doctor checks, stops active services on updates, places arch-matched binaries in `/opt/VLX_FrameFlow/bin/` (`root:root 0755`) and merged settings in `/opt/VLX_FrameFlow/etc/` (`0600`, `peers.yaml` `0640`), syncs hardened systemd units, and restarts services. **Client** services run as `$FRAMEFLOW_USER` under user-space systemd (lingering required); all client CLI modules refuse root. **Server** orchestration requires root and drops privileges for exposed services.
 
 ### AP privilege-escalation pattern
 

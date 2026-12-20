@@ -118,21 +118,23 @@ cd VLX_FrameFlow
 ./build.sh
 ```
 
-### Step 2 — System configuration (as root)
+### Step 2 — Unified Deploy & Doctor (as root)
 
-Execute the role-specific binary as root to begin configuration. Regardless of role, the generated target configuration file in `/opt/VLX_FrameFlow/etc/` is universally named `frameflow.settings`.
+`./build.sh` compiles `build/deploy_amd64`, `build/deploy_arm64`, and copies the matching host architecture binary to `./deploy`. Run it as `root` to verify requirements/inconsistencies, auto-detect **Server (VPS)** vs **Client (SBC)** and **Install** vs **Update**, stop running services cleanly, atomically install binaries/configs/PKI/hardened systemd units, and restart services:
 
-**SBC / Field Unit (Client):**
 ```bash
-./build/VLX_FrameFlow_amd64      # or ..._arm64 for ARM devices
+# Read-only environment & inconsistency check (Doctor)
+sudo ./deploy --check
+
+# Interactive install or update (auto-detects role on updates; prompts on fresh hosts)
+sudo ./deploy
+
+# Explicit role override (optional)
+sudo ./deploy --role server
+sudo ./deploy --role client
 ```
 
-**VPS / Relay Node (Server):**
-```bash
-./build/VLX_FrameFlow_SRV_amd64  # or ..._arm64 for ARM devices
-```
-
-Running a binary with no arguments launches an interactive menu (role selection / update). The **CLIENT** menu covers OS-on-storage cloning, full system configuration, network reconfiguration, and client component (MLVPN + Shadowsocks) setup. The **SERVER** menu covers server component setup and clean rollback.
+Regardless of role, the generated target configuration file in `/opt/VLX_FrameFlow/etc/` is universally named `frameflow.settings` (`0600`). For post-deploy interactive setup menus (OS-on-storage cloning, bonding reconfigure, PKI management), run the installed role binary (`VLX_FrameFlow_SRV` on Server, `VLX_FrameFlow` on Client).
 
 ---
 

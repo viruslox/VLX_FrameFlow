@@ -87,4 +87,21 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildmode=pie -ldflags="${LDFLAG
 echo "Compiling frontend for Linux ARM64..."
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildmode=pie -ldflags="${LDFLAGS}" -o "${BUILD_DIR}/vlx_frontend_arm64" ./cmd/frontend
 
-echo "Build complete! Binaries are located in the '${BUILD_DIR}' directory."
+echo "Compiling unified deploy tool for Linux AMD64 and ARM64..."
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildmode=pie -ldflags="${LDFLAGS}" -o "${BUILD_DIR}/deploy_amd64" ./cmd/deploy
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildmode=pie -ldflags="${LDFLAGS}" -o "${BUILD_DIR}/deploy_arm64" ./cmd/deploy
+
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+  x86_64|amd64)
+    cp "${BUILD_DIR}/deploy_amd64" ./deploy && chmod 0755 ./deploy
+    ;;
+  aarch64|arm64)
+    cp "${BUILD_DIR}/deploy_arm64" ./deploy && chmod 0755 ./deploy
+    ;;
+  *)
+    echo "Notice: Unrecognized host arch '${HOST_ARCH}'; use ${BUILD_DIR}/deploy_<arch> directly."
+    ;;
+esac
+
+echo "Build complete! Binaries are located in '${BUILD_DIR}/' and './deploy' is ready for this host."

@@ -1,4 +1,4 @@
-package cmd
+package deploy
 
 import (
 	"fmt"
@@ -285,16 +285,21 @@ func SyncServerSystemdUnitsInDir(suiteDir, systemdDir, targetUser, mlvpnBin stri
 	return results, nil
 }
 
-// syncServerSystemdUnitsLive runs SyncServerSystemdUnitsInDir against /etc/systemd/system,
-// reloads systemd if anything changed, enables newly created app units, and warns if any
-// active service needs a manual restart to pick up the updated unit definition.
-func syncServerSystemdUnitsLive() {
-	suiteDir := os.Getenv("VLXsuite_DIR")
+// syncServerSystemdUnitsLive runs SyncServerSystemdUnitsInDir against systemdDir,
+// reloads systemd if anything changed, and ensures /etc/shadowsocks-libev & /etc/mlvpn permissions.
+func syncServerSystemdUnitsLive(suiteDir, systemdDir, targetUser string) {
 	if suiteDir == "" {
 		suiteDir = "/opt/VLX_FrameFlow"
 	}
-	targetUser, _ := sysutils.GetInstalledUser()
+	if systemdDir == "" {
+		systemdDir = "/etc/systemd/system"
+	}
 	targetUser = strings.Trim(strings.TrimSpace(targetUser), "\"'")
+	if targetUser == "" || targetUser == "root" {
+		if detected, _ := sysutils.GetInstalledUser(); detected != "" {
+			targetUser = strings.Trim(strings.TrimSpace(detected), "\"'")
+		}
+	}
 	if targetUser == "" || targetUser == "root" {
 		targetUser = "frameflow"
 	}
@@ -304,7 +309,7 @@ func syncServerSystemdUnitsLive() {
 		mlvpnBin = "/usr/local/sbin/mlvpn"
 	}
 
-	results, err := SyncServerSystemdUnitsInDir(suiteDir, "/etc/systemd/system", targetUser, mlvpnBin)
+	results, err := SyncServerSystemdUnitsInDir(suiteDir, systemdDir, targetUser, mlvpnBin)
 	if err != nil {
 		sysutils.Warning("Systemd unit synchronization finished with error: %v", err)
 	}
@@ -345,20 +350,8 @@ func syncServerSystemdUnitsLive() {
 	if anyChanged {
 		_ = exec.Command("systemctl", "daemon-reload").Run()
 		for _, r := range results {
-			if !r.Changed {
-				continue
-			}
 			if r.Status == "created" && (r.Name == "frameflow-backend.service" || r.Name == "frameflow-frontend.service") {
 				_ = exec.Command("systemctl", "enable", r.Name).Run()
-			}
-			if !strings.Contains(r.Name, "@.") && exec.Command("systemctl", "is-active", "--quiet", r.Name).Run() == nil {
-				sysutils.Info("  Note: %s is currently active with an older unit definition — run: systemctl restart %s", r.Name, r.Name)
-			} else if r.Name == "frameflow-mlvpn@.service" {
-				for _, inst := range network.ServerMlvpnUnits() {
-					if exec.Command("systemctl", "is-active", "--quiet", inst).Run() == nil {
-						sysutils.Info("  Note: %s is currently active with an older template — run: systemctl restart %s", inst, inst)
-					}
-				}
 			}
 		}
 	}

@@ -18,22 +18,53 @@ var installTargetDir = "/opt/VLX_FrameFlow/bin"
 var installConfigDir = "/opt/VLX_FrameFlow/etc"
 var profileScriptPath = "/etc/profile.d/vlx_frameflow.sh"
 
+// copyFile atomically copies src to dst via a sibling temp file + chmod + sync + rename.
 func copyFile(src, dst string, perm os.FileMode) error {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if dstInfo, err := os.Stat(dst); err == nil && os.SameFile(srcInfo, dstInfo) {
+		return nil
+	}
+
 	sourceFile, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer sourceFile.Close()
 
-	destFile, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, perm)
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".vlx-install-*.tmp")
 	if err != nil {
 		return err
 	}
-	defer destFile.Close()
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
-	if _, err := io.Copy(destFile, sourceFile); err != nil {
+	if _, err := io.Copy(tmp, sourceFile); err != nil {
+		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
@@ -315,29 +346,51 @@ func applyServerFrontendDefaults(content string) string {
 	return res
 }
 
-// InstallBinary copies the currently running executable and associated components to the target directories.
-func InstallBinary(isServer bool) error {
-	exePath, err := os.Executable()
-	if err != nil {
-		return err
+// ResolveArchBinary locates a built FrameFlow binary (e.g. "VLX_FrameFlow_SRV",
+// "VLX_FrameFlow", or "vlx_frontend") inside sourceDir or sourceDir/build,
+// preferring arch-suffixed files (_amd64 / _arm64) matching runtime.GOARCH.
+func ResolveArchBinary(sourceDir, baseName string) (string, bool) {
+	sfx := "_" + runtime.GOARCH
+	candidates := []string{
+		filepath.Join(sourceDir, "build", baseName+sfx),
+		filepath.Join(sourceDir, baseName+sfx),
+		filepath.Join(sourceDir, "build", baseName),
+		filepath.Join(sourceDir, baseName),
 	}
-	exePath, err = filepath.EvalSymlinks(exePath)
-	if err != nil {
-		return err
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+// InstallFromDir installs/updates VLX_FrameFlow binaries, PKI, configs, service user,
+// permissions, and MediaMTX from sourceDir for either the SERVER or CLIENT role.
+// When presetUser is non-empty, it is reused without prompting. Returns the resolved user.
+func InstallFromDir(sourceDir string, isServer bool, presetUser string, autoYes bool) (string, error) {
+	mainBinName := "VLX_FrameFlow"
+	if isServer {
+		mainBinName = "VLX_FrameFlow_SRV"
+	}
+	mainSrc, ok := ResolveArchBinary(sourceDir, mainBinName)
+	if !ok {
+		return "", fmt.Errorf("required binary %s (for %s) not found in %s or %s/build — run ./build.sh first",
+			mainBinName, runtime.GOARCH, sourceDir, sourceDir)
 	}
 
 	// Create directories
 	if err := os.MkdirAll(installTargetDir, 0755); err != nil {
-		return fmt.Errorf("failed to create bin dir: %w", err)
+		return "", fmt.Errorf("failed to create bin dir: %w", err)
 	}
 	if err := os.MkdirAll(installConfigDir, 0750); err != nil {
-		return fmt.Errorf("failed to create etc dir: %w", err)
+		return "", fmt.Errorf("failed to create etc dir: %w", err)
 	}
 	_ = os.Chmod(installConfigDir, 0750)
 
 	installVarDir := filepath.Join(filepath.Dir(installTargetDir), "var")
 	if err := os.MkdirAll(installVarDir, 0750); err != nil {
-		return fmt.Errorf("failed to create var dir: %w", err)
+		return "", fmt.Errorf("failed to create var dir: %w", err)
 	}
 	_ = os.Chmod(installVarDir, 0750)
 
@@ -346,7 +399,7 @@ func InstallBinary(isServer bool) error {
 	suiteRoot := filepath.Dir(installTargetDir)
 	installCertsDir := filepath.Join(suiteRoot, "certs")
 	if err := os.MkdirAll(installCertsDir, 0755); err != nil {
-		return fmt.Errorf("failed to create certs dir: %w", err)
+		return "", fmt.Errorf("failed to create certs dir: %w", err)
 	}
 	installPKIDir := filepath.Join(suiteRoot, "pki")
 
@@ -395,62 +448,30 @@ func InstallBinary(isServer bool) error {
 		}
 	}
 
-	// Copy executing binary
-	baseName := filepath.Base(exePath)
-	targetName := baseName
-	if strings.HasSuffix(targetName, "_amd64") {
-		targetName = strings.TrimSuffix(targetName, "_amd64")
-	} else if strings.HasSuffix(targetName, "_arm64") {
-		targetName = strings.TrimSuffix(targetName, "_arm64")
+	// Install main binary atomically
+	targetPath := filepath.Join(installTargetDir, mainBinName)
+	if err := copyFile(mainSrc, targetPath, 0755); err != nil {
+		return "", fmt.Errorf("failed to copy main binary: %w", err)
 	}
-	if isServer {
-		targetName = "VLX_FrameFlow_SRV"
-	}
-	targetPath := filepath.Join(installTargetDir, targetName)
-	if err := copyFile(exePath, targetPath, 0755); err != nil {
-		return fmt.Errorf("failed to copy main binary: %w", err)
-	}
-	Info("Binary successfully installed to %s", targetPath)
+	Info("Binary successfully installed to %s (from %s)", targetPath, mainSrc)
 
-	// Explicitly copy required binaries (including frontend for both roles)
-	srcDir := filepath.Dir(exePath)
-	var requiredBinaries []string
-	if isServer {
-		requiredBinaries = []string{"vlx_frontend"}
-	} else {
-		requiredBinaries = []string{"VLX_FrameFlow", "vlx_frontend"}
-	}
-
-	for _, bin := range requiredBinaries {
-		binPath := filepath.Join(srcDir, bin)
-		if _, err := os.Stat(binPath); err == nil {
-			tgt := filepath.Join(installTargetDir, bin)
-			if err := copyFile(binPath, tgt, 0755); err == nil {
-				Info("Required binary %s explicitly copied to %s", bin, tgt)
-			}
-		} else {
-			// Try with arch suffix for the current OS/Arch if raw name not found
-			sfx := "_" + runtime.GOARCH
-			sfxPath := filepath.Join(srcDir, bin+sfx)
-			if _, err := os.Stat(sfxPath); err == nil {
-				tgt := filepath.Join(installTargetDir, bin)
-				if err := copyFile(sfxPath, tgt, 0755); err == nil {
-					Info("Required binary %s (from %s) explicitly copied to %s", bin, bin+sfx, tgt)
-				}
-			}
+	// Install frontend binary if built
+	if feSrc, feOK := ResolveArchBinary(sourceDir, "vlx_frontend"); feOK {
+		feTgt := filepath.Join(installTargetDir, "vlx_frontend")
+		if err := copyFile(feSrc, feTgt, 0755); err == nil {
+			Info("Frontend binary installed to %s (from %s)", feTgt, feSrc)
 		}
 	}
 
-	// Try to copy configs from a config dir adjacent to the binary, its parent dir, or cwd
+	// Copy/merge configs from config/ directory
 	configSearchPaths := []string{
-		filepath.Join(srcDir, "config"),
-		filepath.Join(filepath.Dir(srcDir), "config"),
+		filepath.Join(sourceDir, "config"),
+		filepath.Join(filepath.Dir(sourceDir), "config"),
 		"config",
 	}
 
 	for _, searchPath := range configSearchPaths {
 		if _, err := os.Stat(searchPath); err == nil {
-			// Copy template user settings if it exists
 			var userTemplate, userTarget string
 			if isServer {
 				userTemplate = filepath.Join(searchPath, "frameflow_srv.settings.template")
@@ -462,15 +483,14 @@ func InstallBinary(isServer bool) error {
 
 			if _, err := os.Stat(userTemplate); err == nil {
 				if _, err := os.Stat(userTarget); os.IsNotExist(err) {
-					copyFile(userTemplate, userTarget, 0600)
+					_ = copyFile(userTemplate, userTarget, 0600)
 					Info("Copied settings template to etc")
 				} else {
-					mergeConfigs(userTemplate, userTarget)
+					_ = mergeConfigs(userTemplate, userTarget)
 				}
 				_ = os.Chmod(userTarget, 0600)
 			}
 
-			// Copy frontend template user settings if it exists
 			frontendTemplate := filepath.Join(searchPath, "frontend.settings.template")
 			frontendTarget := filepath.Join(installConfigDir, "frontend.settings")
 			if _, err := os.Stat(frontendTemplate); err == nil {
@@ -481,16 +501,15 @@ func InstallBinary(isServer bool) error {
 							Info("Copied frontend.settings.template to etc with SERVER defaults (bind_address=127.0.0.1, use_relay=true)")
 						}
 					} else {
-						copyFile(frontendTemplate, frontendTarget, 0600)
+						_ = copyFile(frontendTemplate, frontendTarget, 0600)
 						Info("Copied frontend.settings.template to etc")
 					}
 				} else {
-					mergeConfigs(frontendTemplate, frontendTarget)
+					_ = mergeConfigs(frontendTemplate, frontendTarget)
 				}
 				_ = os.Chmod(frontendTarget, 0600)
 			}
 
-			// Copy mediamtx settings template to etc/mediamtx.settings if it exists
 			var mtxConfig string
 			if isServer {
 				mtxConfig = filepath.Join(searchPath, "mediamtx_server.settings.template")
@@ -500,20 +519,19 @@ func InstallBinary(isServer bool) error {
 			mtxTarget := filepath.Join(installConfigDir, "mediamtx.settings")
 			if _, err := os.Stat(mtxConfig); err == nil {
 				if _, err := os.Stat(mtxTarget); os.IsNotExist(err) {
-					copyFile(mtxConfig, mtxTarget, 0600)
+					_ = copyFile(mtxConfig, mtxTarget, 0600)
 					Info("Copied %s to etc/mediamtx.settings", filepath.Base(mtxConfig))
 				} else {
-					mergeConfigs(mtxConfig, mtxTarget)
+					_ = mergeConfigs(mtxConfig, mtxTarget)
 				}
 				_ = os.Chmod(mtxTarget, 0600)
 			}
 
-			// Copy peers.yaml.template to etc/peers.yaml if it exists (0640 so frameflow group members like pathflow can read)
 			peersTemplate := filepath.Join(searchPath, "peers.yaml.template")
 			peersTarget := filepath.Join(installConfigDir, "peers.yaml")
 			if _, err := os.Stat(peersTemplate); err == nil {
 				if _, err := os.Stat(peersTarget); os.IsNotExist(err) {
-					copyFile(peersTemplate, peersTarget, 0640)
+					_ = copyFile(peersTemplate, peersTarget, 0640)
 					Info("Copied peers.yaml.template to etc")
 				}
 				_ = os.Chmod(peersTarget, 0640)
@@ -526,50 +544,55 @@ func InstallBinary(isServer bool) error {
 	// Append or create profile path injection
 	if profileScriptPath == "/etc/profile.d/vlx_frameflow.sh" || filepath.Base(profileScriptPath) == "vlx_frameflow.sh" {
 		profileContent := fmt.Sprintf("export PATH=$PATH:%s\n", installTargetDir)
-		err := os.WriteFile(profileScriptPath, []byte(profileContent), 0644)
-		if err == nil {
+		if err := os.WriteFile(profileScriptPath, []byte(profileContent), 0644); err == nil {
 			Info("Injected PATH into %s", profileScriptPath)
 		} else {
 			Info("Warning: Failed to inject PATH: %v", err)
 		}
 	}
 
-	// Interactive User configuration
-	eligibleUsersOutput, err := RunCommand(10*time.Second, "awk", "-F:", "{if ($3 >= 1000 && ($7 == \"/bin/bash\" || $7 == \"/bin/zsh\")) print $1}", "/etc/passwd")
-	var eligibleUsers []string
-	if err == nil {
-		for _, u := range strings.Split(eligibleUsersOutput, "\n") {
-			u = strings.TrimSpace(u)
-			if u != "" {
-				eligibleUsers = append(eligibleUsers, u)
+	// Resolve or prompt service user
+	selectedUser := strings.TrimSpace(presetUser)
+	if selectedUser == "" {
+		if autoYes {
+			selectedUser = "frameflow"
+		} else {
+			eligibleUsersOutput, err := RunCommand(10*time.Second, "awk", "-F:", "{if ($3 >= 1000 && ($7 == \"/bin/bash\" || $7 == \"/bin/zsh\")) print $1}", "/etc/passwd")
+			var eligibleUsers []string
+			if err == nil {
+				for _, u := range strings.Split(eligibleUsersOutput, "\n") {
+					u = strings.TrimSpace(u)
+					if u != "" {
+						eligibleUsers = append(eligibleUsers, u)
+					}
+				}
+			}
+
+			fmt.Println("\nAvailable non-privileged users:")
+			for _, u := range eligibleUsers {
+				fmt.Printf("- %s\n", u)
+			}
+			fmt.Print("\nCreate dedicated user (default frameflow) or use an existing user: ")
+
+			reader := bufio.NewReader(os.Stdin)
+			selectedUser, _ = reader.ReadString('\n')
+			selectedUser = strings.TrimSpace(selectedUser)
+			if selectedUser == "" {
+				selectedUser = "frameflow"
 			}
 		}
+	} else {
+		Info("Preserving existing service user: %s", selectedUser)
 	}
 
-	fmt.Println("\nAvailable non-privileged users:")
-	for _, u := range eligibleUsers {
-		fmt.Printf("- %s\n", u)
-	}
-	fmt.Print("\nCreate dedicated user (default frameflow) or use an existing user: ")
-
-	reader := bufio.NewReader(os.Stdin)
-	selectedUser, _ := reader.ReadString('\n')
-	selectedUser = strings.TrimSpace(selectedUser)
-	if selectedUser == "" {
-		selectedUser = "frameflow"
-	}
-
-	err = SetupServiceUser(selectedUser, isServer)
-	if err != nil {
+	if err := SetupServiceUser(selectedUser, isServer); err != nil {
 		Info("Warning: SetupServiceUser completed with errors: %v", err)
 	}
 
 	// Only set FRAMEFLOW_USER in frameflow.settings if it is currently empty or still at default "frameflow"
-	settingsName := "frameflow.settings"
-	settingsPath := filepath.Join(installConfigDir, settingsName)
+	settingsPath := filepath.Join(installConfigDir, "frameflow.settings")
 	if _, err := os.Stat(settingsPath); err == nil {
-		settingsContent, err := os.ReadFile(settingsPath)
-		if err == nil {
+		if settingsContent, err := os.ReadFile(settingsPath); err == nil {
 			var newLines []string
 			for _, line := range strings.Split(string(settingsContent), "\n") {
 				trimmed := strings.TrimSpace(line)
@@ -589,8 +612,6 @@ func InstallBinary(isServer bool) error {
 	}
 
 	if isServer {
-		// Ensure shared IPC socket directory /opt/sockets (0770, group frameflow) exists
-		// before companion services (ChatBridge, VisionBridge) mount it.
 		if err := os.MkdirAll("/opt/sockets", 0770); err == nil {
 			_ = os.Chmod("/opt/sockets", 0770)
 			_, _ = RunCommand(10*time.Second, "chown", fmt.Sprintf("%s:%s", selectedUser, selectedUser), "/opt/sockets")
@@ -605,8 +626,7 @@ func InstallBinary(isServer bool) error {
 		}
 	}
 
-	_, err = RunCommand(10*time.Second, "chown", "-Rf", fmt.Sprintf("%s:%s", selectedUser, selectedUser), "/opt/VLX_FrameFlow/")
-	if err != nil {
+	if _, err := RunCommand(10*time.Second, "chown", "-Rf", fmt.Sprintf("%s:%s", selectedUser, selectedUser), "/opt/VLX_FrameFlow/"); err != nil {
 		Info("Warning: Failed to set ownership for /opt/VLX_FrameFlow/: %v", err)
 	}
 	// Security: keep bin/ and installed binaries root-owned (0755) so the unprivileged
@@ -617,23 +637,19 @@ func InstallBinary(isServer bool) error {
 	_ = os.Chmod(installTargetDir, 0755)
 
 	Info("Calling mediamtx installer...")
-
-	// On SERVER, mediamtx install writes /etc/systemd/system/frameflow-mediamtx.service
-	// and runs system systemctl enable, which requires root. On CLIENT, it installs a
-	// user-space systemd service and must run as selectedUser.
 	if isServer {
-		_, err = RunCommand(10*time.Minute, targetPath, "mediamtx", "install")
+		if _, err := RunCommand(10*time.Minute, targetPath, "mediamtx", "install"); err != nil {
+			Info("Warning: Failed to run mediamtx setup via CLI: %v", err)
+		}
 	} else {
-		_, err = RunCommand(10*time.Minute, "sudo", "-u", selectedUser, targetPath, "mediamtx", "install")
-	}
-	if err != nil {
-		Info("Warning: Failed to run mediamtx setup via CLI: %v", err)
+		if _, err := RunCommand(10*time.Minute, "sudo", "-u", selectedUser, targetPath, "mediamtx", "install"); err != nil {
+			Info("Warning: Failed to run mediamtx setup via CLI: %v", err)
+		}
 	}
 
-	_, err = RunCommand(10*time.Second, "chown", "-Rf", fmt.Sprintf("%s:%s", selectedUser, selectedUser), "/opt/mediamtx/")
-	if err != nil {
+	if _, err := RunCommand(10*time.Second, "chown", "-Rf", fmt.Sprintf("%s:%s", selectedUser, selectedUser), "/opt/mediamtx/"); err != nil {
 		Info("Warning: Failed to set ownership for /opt/mediamtx/: %v", err)
 	}
 
-	return nil
+	return selectedUser, nil
 }
