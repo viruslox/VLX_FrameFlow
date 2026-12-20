@@ -291,6 +291,30 @@ func mergeConfigs(templatePath, targetPath string) error {
 	return nil
 }
 
+// applyServerFrontendDefaults rewrites bind_address and use_relay for a freshly
+// created SERVER frontend.settings so the relay GUI binds strictly to 127.0.0.1
+// and routes through the Server relay out of the box (never called on upgrades).
+func applyServerFrontendDefaults(content string) string {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		key, ok := extractKeyValKey(l)
+		if !ok {
+			continue
+		}
+		switch key {
+		case "bind_address":
+			lines[i] = "bind_address=127.0.0.1"
+		case "use_relay":
+			lines[i] = "use_relay=true"
+		}
+	}
+	res := strings.Join(lines, "\n")
+	if !strings.HasSuffix(res, "\n") {
+		res += "\n"
+	}
+	return res
+}
+
 // InstallBinary copies the currently running executable and associated components to the target directories.
 func InstallBinary(isServer bool) error {
 	exePath, err := os.Executable()
@@ -319,38 +343,55 @@ func InstallBinary(isServer bool) error {
 
 	// certs/ stays 0755 so Apache (www-data) can read the public ca.crt for mTLS;
 	// private keys (*.key) inside certs/ are strictly 0600.
-	installCertsDir := filepath.Join(filepath.Dir(installTargetDir), "certs")
+	suiteRoot := filepath.Dir(installTargetDir)
+	installCertsDir := filepath.Join(suiteRoot, "certs")
 	if err := os.MkdirAll(installCertsDir, 0755); err != nil {
 		return fmt.Errorf("failed to create certs dir: %w", err)
 	}
+	installPKIDir := filepath.Join(suiteRoot, "pki")
 
-	caCertPath := filepath.Join(installCertsDir, "ca.crt")
-	caKeyPath := filepath.Join(installCertsDir, "ca.key")
-	if err := security.EnsureLocalCA(caCertPath, caKeyPath); err != nil {
-		Info("Warning: Failed to ensure local CA: %v", err)
+	if isServer {
+		// Server owns the hierarchical Root CA in PKI_SwissKnife layout (pki/) and
+		// publishes public ca.crt + SAN-enabled server.crt + frontend01.crt to certs/.
+		// Strictly idempotent: existing Root CA / certs on upgrades are imported & preserved.
+		res, err := security.BootstrapServerPKI(installPKIDir, installCertsDir, nil, []string{"10.1.10.1"}, false)
+		if err != nil {
+			Info("Warning: Failed to bootstrap Server PKI: %v", err)
+		} else {
+			Info("Server PKI ready (RootCA=%s, Server=%s, Frontend=%s) in %s", res.RootCAStatus, res.ServerStatus, res.FrontendStatus, installPKIDir)
+		}
 	} else {
-		caCertPEM, errCert := os.ReadFile(caCertPath)
-		caKeyPEM, errKey := os.ReadFile(caKeyPath)
-		if errCert == nil && errKey == nil {
-			serverCertPath := filepath.Join(installCertsDir, "server.crt")
-			serverKeyPath := filepath.Join(installCertsDir, "server.key")
-			if _, err := os.Stat(serverCertPath); os.IsNotExist(err) {
-				srvCert, srvKey, err := security.GenerateServerCert(caCertPEM, caKeyPEM)
-				if err == nil {
-					os.WriteFile(serverCertPath, srvCert, 0644)
-					os.WriteFile(serverKeyPath, srvKey, 0600)
+		// SBC client fallback: preserve any server-provisioned Intermediate CA bundle in certs/;
+		// only bootstrap a self-signed local CA when certs/ca.crt is absent.
+		caCertPath := filepath.Join(installCertsDir, "ca.crt")
+		caKeyPath := filepath.Join(installCertsDir, "ca.key")
+		if err := security.EnsureLocalCA(caCertPath, caKeyPath); err != nil {
+			Info("Warning: Failed to ensure local CA: %v", err)
+		} else {
+			caCertPEM, errCert := os.ReadFile(caCertPath)
+			caKeyPEM, errKey := os.ReadFile(caKeyPath)
+			if errCert == nil && errKey == nil {
+				serverCertPath := filepath.Join(installCertsDir, "server.crt")
+				serverKeyPath := filepath.Join(installCertsDir, "server.key")
+				if _, err := os.Stat(serverCertPath); os.IsNotExist(err) {
+					srvCert, srvKey, err := security.GenerateServerCert(caCertPEM, caKeyPEM)
+					if err == nil {
+						_ = os.WriteFile(serverCertPath, srvCert, 0644)
+						_ = os.WriteFile(serverKeyPath, srvKey, 0600)
+					}
 				}
-			}
 
-			clientCertPath := filepath.Join(installCertsDir, "frontend01.crt")
-			clientKeyPath := filepath.Join(installCertsDir, "frontend01.key")
-			if _, err := os.Stat(clientCertPath); os.IsNotExist(err) {
-				cliCert, cliKey, err := security.GenerateClientCert(caCertPEM, caKeyPEM, "frontend01")
-				if err == nil {
-					os.WriteFile(clientCertPath, cliCert, 0644)
-					os.WriteFile(clientKeyPath, cliKey, 0600)
+				clientCertPath := filepath.Join(installCertsDir, "frontend01.crt")
+				clientKeyPath := filepath.Join(installCertsDir, "frontend01.key")
+				if _, err := os.Stat(clientCertPath); os.IsNotExist(err) {
+					cliCert, cliKey, err := security.GenerateClientCert(caCertPEM, caKeyPEM, "frontend01")
+					if err == nil {
+						_ = os.WriteFile(clientCertPath, cliCert, 0644)
+						_ = os.WriteFile(clientKeyPath, cliKey, 0600)
+					}
 				}
 			}
+			Info("Tip: To join the Server hierarchical PKI, generate a peer Intermediate CA bundle on the server via 'VLX_FrameFlow_SRV pki issue-peer <name>' and copy it to %s.", installCertsDir)
 		}
 	}
 
@@ -434,8 +475,15 @@ func InstallBinary(isServer bool) error {
 			frontendTarget := filepath.Join(installConfigDir, "frontend.settings")
 			if _, err := os.Stat(frontendTemplate); err == nil {
 				if _, err := os.Stat(frontendTarget); os.IsNotExist(err) {
-					copyFile(frontendTemplate, frontendTarget, 0600)
-					Info("Copied frontend.settings.template to etc")
+					if isServer {
+						if raw, readErr := os.ReadFile(frontendTemplate); readErr == nil {
+							_ = writeFileAtomic(frontendTarget, []byte(applyServerFrontendDefaults(string(raw))), 0600)
+							Info("Copied frontend.settings.template to etc with SERVER defaults (bind_address=127.0.0.1, use_relay=true)")
+						}
+					} else {
+						copyFile(frontendTemplate, frontendTarget, 0600)
+						Info("Copied frontend.settings.template to etc")
+					}
 				} else {
 					mergeConfigs(frontendTemplate, frontendTarget)
 				}
@@ -540,6 +588,23 @@ func InstallBinary(isServer bool) error {
 		}
 	}
 
+	if isServer {
+		// Ensure shared IPC socket directory /opt/sockets (0770, group frameflow) exists
+		// before companion services (ChatBridge, VisionBridge) mount it.
+		if err := os.MkdirAll("/opt/sockets", 0770); err == nil {
+			_ = os.Chmod("/opt/sockets", 0770)
+			_, _ = RunCommand(10*time.Second, "chown", fmt.Sprintf("%s:%s", selectedUser, selectedUser), "/opt/sockets")
+		}
+
+		Info("Installing/configuring PKI_SwissKnife in ~%s/Projects/PKI_SwissKnife...", selectedUser)
+		if err := security.InstallPKISwissKnife("", installPKIDir, selectedUser); err != nil {
+			Info("Warning: PKI_SwissKnife setup skipped or incomplete (offline/git unavailable?): %v — run 'VLX_FrameFlow_SRV pki install' later.", err)
+		} else {
+			toolPath, _ := security.ResolvePKISwissKnifeDir(selectedUser)
+			Info("PKI_SwissKnife configured at %s (workspace: %s)", toolPath, installPKIDir)
+		}
+	}
+
 	_, err = RunCommand(10*time.Second, "chown", "-Rf", fmt.Sprintf("%s:%s", selectedUser, selectedUser), "/opt/VLX_FrameFlow/")
 	if err != nil {
 		Info("Warning: Failed to set ownership for /opt/VLX_FrameFlow/: %v", err)
@@ -547,12 +612,14 @@ func InstallBinary(isServer bool) error {
 
 	Info("Calling mediamtx installer...")
 
-	// Avoid import cycle by launching mediamtx installer through system exec if possible,
-	// but to do it natively we could launch our own executable with a mediamtx flag.
-	// We'll execute the mediamtx install function if we refactor it, but for now we'll do:
-	// A new package might be needed, or we just invoke the command line.
-	// Since mediamtx install can be called from client option 8, we can call it from here by running the currently running executable using cobra commands.
-	_, err = RunCommand(10*time.Minute, "sudo", "-u", selectedUser, targetPath, "mediamtx", "install")
+	// On SERVER, mediamtx install writes /etc/systemd/system/frameflow-mediamtx.service
+	// and runs system systemctl enable, which requires root. On CLIENT, it installs a
+	// user-space systemd service and must run as selectedUser.
+	if isServer {
+		_, err = RunCommand(10*time.Minute, targetPath, "mediamtx", "install")
+	} else {
+		_, err = RunCommand(10*time.Minute, "sudo", "-u", selectedUser, targetPath, "mediamtx", "install")
+	}
 	if err != nil {
 		Info("Warning: Failed to run mediamtx setup via CLI: %v", err)
 	}

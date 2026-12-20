@@ -31,6 +31,20 @@ func NewAPI(tm *TicketManager) *API {
 	}
 }
 
+// SetRelayTLSConfig replaces the outbound TLS configuration used by the Server
+// relay when connecting to remote SBC client APIs (e.g. enforcing Root CA
+// verification via security.BuildClientTLSConfig).
+func (a *API) SetRelayTLSConfig(tlsCfg *tls.Config) {
+	if tlsCfg == nil {
+		return
+	}
+	a.relayClient = &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: tlsCfg,
+		},
+	}
+}
+
 // RegisterRoutes wires the HTTP routes. The Client (isServer=false) exposes the
 // full set of local handlers that act on this machine's hardware/services. The
 // Server (isServer=true) exposes ONLY the transparent relay: it must never run
@@ -318,9 +332,11 @@ func HandleBondingStart(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start mptcp proxy: " + err.Error()})
 			return
 		}
-		if _, err := sysutils.RunCommand(10*time.Second, "systemctl", "start", "frameflow-mlvpn.service"); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start mlvpn: " + err.Error()})
-			return
+		for _, unit := range network.ServerMlvpnUnits() {
+			if _, err := sysutils.RunCommand(10*time.Second, "systemctl", "start", unit); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start " + unit + ": " + err.Error()})
+				return
+			}
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "bonding started"})
 		return
@@ -336,7 +352,9 @@ func HandleBondingStart(c *gin.Context) {
 func HandleBondingStop(c *gin.Context) {
 	role := os.Getenv("FRAMEFLOW_ROLE")
 	if role == "SERVER" {
-		sysutils.RunCommand(10*time.Second, "systemctl", "stop", "frameflow-mlvpn.service")
+		for _, unit := range network.ServerMlvpnUnits() {
+			sysutils.RunCommand(10*time.Second, "systemctl", "stop", unit)
+		}
 		sysutils.RunCommand(10*time.Second, "systemctl", "stop", "frameflow-mptcp-proxy.service")
 	} else {
 		sysutils.RunCommand(10*time.Second, "systemctl", "--user", "stop", "frameflow-mlvpn.service")

@@ -370,6 +370,7 @@ RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 
@@ -484,6 +485,23 @@ func setupMlvpnBondingLegacy() error {
 	}
 
 	return nil
+}
+
+// ServerMlvpnUnits returns the active MLVPN systemd unit names for the Server role:
+// per-peer templated instances (frameflow-mlvpn@<slot>.service) when etc/peers.yaml
+// defines one or more peers, or the legacy single-client unit otherwise.
+func ServerMlvpnUnits() []string {
+	peersPath := ServerPeersPath()
+	if _, err := os.Stat(peersPath); err == nil {
+		if peers, loadErr := LoadPeers(peersPath); loadErr == nil && len(peers) > 0 {
+			units := make([]string, 0, len(peers))
+			for _, p := range peers {
+				units = append(units, PeerServiceInstance(p.Slot))
+			}
+			return units
+		}
+	}
+	return []string{"frameflow-mlvpn.service"}
 }
 
 // GetBondingStatus returns a formatted string containing the status of the

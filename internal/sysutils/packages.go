@@ -3,6 +3,7 @@ package sysutils
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -126,50 +127,35 @@ func InstallDependencies(pkgsFirmware, pkgsSystem, pkgsAllInstall []string) erro
 }
 
 func UpdateSuiteCode() error {
-	Info("Updating source code...")
+	Info("Updating VLX_FrameFlow source code inside ~/Projects/VLX_FrameFlow...")
 
-	vlxSuiteDir := os.Getenv("VLXsuite_DIR")
-	if vlxSuiteDir == "" {
-		vlxSuiteDir = "/opt/VLX_FrameFlow"
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		homeDir = "/root"
 	}
-	os.MkdirAll(vlxSuiteDir, 0755)
-
+	projectsDir := filepath.Join(homeDir, "Projects")
+	if err := os.MkdirAll(projectsDir, 0755); err != nil {
+		return fmt.Errorf("failed to create %s: %w", projectsDir, err)
+	}
+	repoDir := filepath.Join(projectsDir, "VLX_FrameFlow")
 	githubURL := "https://github.com/viruslox/VLX_FrameFlow.git"
 
-	// Assume git is available and we just clone or pull
-	if _, err := os.Stat(vlxSuiteDir + "/.git"); err == nil {
-		RunCommand(5*time.Minute, "git", "-C", vlxSuiteDir, "reset", "--hard")
-		RunCommand(5*time.Minute, "git", "-C", vlxSuiteDir, "pull", "--no-verify", githubURL)
+	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil {
+		if _, err := RunCommand(5*time.Minute, "git", "-C", repoDir, "pull", "--ff-only"); err != nil {
+			return fmt.Errorf("git pull failed in %s: %w", repoDir, err)
+		}
 	} else {
-		RunCommand(5*time.Minute, "git", "clone", githubURL, vlxSuiteDir)
+		if _, err := RunCommand(5*time.Minute, "git", "clone", githubURL, repoDir); err != nil {
+			return fmt.Errorf("git clone failed into %s: %w", repoDir, err)
+		}
 	}
 
-	// Set permissions
-	RunCommand(5*time.Second, "chmod", "700", vlxSuiteDir+"/bin/VLX_FrameFlow.sh")
-	RunCommand(5*time.Second, "chmod", "700", vlxSuiteDir+"/config/FrameFlow_maintenance.sh")
-
-	Success("Code updated.")
+	Success("Source code updated in %s. Rebuild as a non-root user via ./build.sh and re-run install as root.", repoDir)
 	return nil
 }
 
 func SetupMaintenanceCron() error {
-	Info("Installing cron job...")
-	vlxSuiteDir := os.Getenv("VLXsuite_DIR")
-	if vlxSuiteDir == "" {
-		vlxSuiteDir = "/opt/VLX_FrameFlow"
-	}
-	cronScript := fmt.Sprintf("%s/config/FrameFlow_maintenance.sh", vlxSuiteDir)
-	cronJob := fmt.Sprintf("@reboot %s start 2>&1", cronScript)
-
-	out, _ := RunCommand(10*time.Second, "crontab", "-l")
-	if !strings.Contains(out, cronScript) {
-		tmpFile, _ := os.CreateTemp("", "cron")
-		tmpFile.WriteString(out + "\n" + cronJob + "\n")
-		tmpFile.Close()
-		RunCommand(10*time.Second, "crontab", tmpFile.Name())
-		os.Remove(tmpFile.Name())
-		Success("Cron job added.")
-	}
+	Info("Legacy cron maintenance script (FrameFlow_maintenance.sh) has been superseded by systemd units; skipping crontab modification.")
 	return nil
 }
 
@@ -191,7 +177,13 @@ func InstallShadowsocks() error {
 	args := []string{"install", "-y", "build-essential", "cmake", "pkg-config", "libpcre2-dev", "libev-dev", "libc-ares-dev", "libmbedtls-dev", "libsodium-dev", "asciidoc", "xmlto"}
 	RunCommand(20*time.Minute, "apt-get", args...)
 
-	buildDir := "/opt/shadowsocks"
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		homeDir = "/root"
+	}
+	projectsDir := filepath.Join(homeDir, "Projects")
+	_ = os.MkdirAll(projectsDir, 0755)
+	buildDir := filepath.Join(projectsDir, "shadowsocks-libev")
 	os.RemoveAll(buildDir)
 
 	if _, err := RunCommand(10*time.Minute, "git", "clone", "--recursive", "https://github.com/shadowsocks/shadowsocks-libev.git", buildDir); err == nil {

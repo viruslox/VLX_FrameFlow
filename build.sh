@@ -4,7 +4,10 @@
 # This script standardizes local compilation for arm64 and amd64 using go build -buildmode=pie.
 # It also injects versioning based on the current Git commit/tag.
 
-set -e
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
 
 IS_CI=false
 if [ "${CI:-}" = "true" ] || [ -n "${GITHUB_ACTIONS:-}" ] || [ -d "/__w" ]; then

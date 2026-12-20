@@ -31,3 +31,7 @@ use_relay=false
 # Client certificate and key paths (optional, required if backend enforces mTLS)
 client_crt=/opt/VLX_FrameFlow/certs/frontend01.crt
 client_key=/opt/VLX_FrameFlow/certs/frontend01.key
+# Optional Root CA certificate to enforce strict TLS chain + SAN verification against the backend.
+# Leave empty on legacy SAN-less certs; set to /opt/VLX_FrameFlow/certs/ca.crt once SAN-enabled
+# certificates are provisioned via 'VLX_FrameFlow_SRV pki bootstrap'.
+ca_crt=

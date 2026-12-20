@@ -20,7 +20,7 @@ jobs:
       - name: Install dependencies
         run: |
           apt-get update
-          apt-get install -y git golang-go nodejs npm
+          apt-get install -y git golang-go nodejs npm openssl
 
       - name: Checkout code
         uses: actions/checkout@v4

@@ -122,10 +122,30 @@ func TestGenerateMlvpnServerTemplateAndMptcpHardening(t *testing.T) {
 		"PrivateDevices=true",
 		"ProtectSystem=strict",
 		"CapabilityBoundingSet=",
+		"SystemCallErrorNumber=EPERM",
 	} {
 		if !strings.Contains(mptcpUnit, want) {
 			t.Errorf("server MPTCP unit missing %q:\n%s", want, mptcpUnit)
 		}
+	}
+
+	// Verify ServerMlvpnUnits resolves multi-peer instances when peers.yaml is present
+	suiteDir := t.TempDir()
+	etcDir := filepath.Join(suiteDir, "etc")
+	if err := os.MkdirAll(etcDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VLXsuite_DIR", suiteDir)
+	if units := ServerMlvpnUnits(); len(units) != 1 || units[0] != "frameflow-mlvpn.service" {
+		t.Errorf("expected fallback single unit without peers.yaml, got %v", units)
+	}
+	peersYAML := "peers:\n  - slot: 0\n    name: backpack-01\n    key: k0\n  - slot: 2\n    name: backpack-02\n    key: k2\n"
+	if err := os.WriteFile(filepath.Join(etcDir, "peers.yaml"), []byte(peersYAML), 0640); err != nil {
+		t.Fatal(err)
+	}
+	units := ServerMlvpnUnits()
+	if len(units) != 2 || units[0] != "frameflow-mlvpn@0.service" || units[1] != "frameflow-mlvpn@2.service" {
+		t.Errorf("expected multi-peer templated units, got %v", units)
 	}
 
 	dups := FindDuplicatePeerKeys([]MlvpnPeer{

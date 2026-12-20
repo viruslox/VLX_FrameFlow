@@ -122,10 +122,6 @@ func runApplicationSetup() error {
 	if sysutils.AskConfirmation("Install MediaMTX?") {
 		mediamtx.Install()
 	}
-
-	if sysutils.AskConfirmation("Setup maintenance cron job?") {
-		sysutils.SetupMaintenanceCron()
-	}
 	return nil
 }
 

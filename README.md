@@ -60,7 +60,7 @@ flowchart LR
     CB   -- "HTTP Control API :8780" --> PF
     PF   -- "HUD & Map overlays → Z-layer" --> VB
     RMTX -- "WebRTC/WHEP → Z-layer" --> VB
-    CB   -- "IPC /tmp/vlx_control.sock" --> VB
+    CB   -- "IPC /opt/sockets/vlx_control.sock" --> VB
     VB   -- "RTMP 127.0.0.1:1999/streamout" --> VMTX
     VMTX -- "RTMPS" --> TW
     CB   -- "EventSub · Helix · API" --> TW
@@ -112,7 +112,7 @@ FrameFlow enforces a **"Build as User, Run as Root"** workflow.
 ### Step 1 — Clone and build (as a normal user)
 
 ```bash
-mkdir -p ~/Project && cd ~/Project
+mkdir -p ~/Projects && cd ~/Projects
 git clone https://github.com/viruslox/VLX_FrameFlow.git
 cd VLX_FrameFlow
 ./build.sh
@@ -148,6 +148,7 @@ All runtime modules run as the dedicated service user (default `frameflow`) via 
 | :--- | :--- |
 | `server start` \| `status` \| `stop` | Manage server components. |
 | `server api start` \| `status` \| `stop` | Manage the local API relay that forwards commands to the remote Client via MLVPN. |
+| `pki install` \| `bootstrap` \| `issue-peer <name>` \| `menu` | Manage Server Root CA, per-peer `pathlen:0` Intermediate CAs, and `PKI_SwissKnife.sh` in `~/Projects/PKI_SwissKnife` (Server only). |
 | `client start` \| `status` \| `stop` \| `reset` | Manage / reset client networking and bonding. |
 | `bonding` | Show MPTCP proxy and MLVPN tunnel status. |
 | `AP start` \| `stop` \| `status` | Control the Wi-Fi Access Point (hotspot). |
@@ -206,6 +207,7 @@ This shell-sourced `KEY="value"` file holds all runtime environment variables (g
 | `MLVPN_SERVER_IP` / `MLVPN_KEY` / `MLVPN_SLOT` | MLVPN endpoint, key, and deterministic slot identity. |
 | `SHADOWSOCKS_SERVER_IPS` | Server IP(s) for Shadowsocks/MPTCP bonding (dual-stack supported). |
 | `bind_address` / `bind_port` | Backend API bind (default `127.0.0.1:9090`). |
+| `ca_crt` | Optional Server Root CA path (`/opt/VLX_FrameFlow/certs/ca.crt`) to enable strict TLS chain + SAN verification for relay/frontend hops (empty = legacy fallback). |
 | `relay_client_host` / `relay_client_port` | Remote Client API via MLVPN (default `10.1.10.2:9090`). |
 | `use_relay` | Frontend flag: route UI commands through the relay (`true`) or the local Client API (`false`). |
 | `DB_DSN` | SQLite DSN for cameraman config (default `/opt/VLX_FrameFlow/var/frameflow.db`). |

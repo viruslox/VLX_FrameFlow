@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/viruslox/vlx_frameflow/internal/api"
 	"github.com/viruslox/vlx_frameflow/internal/config"
+	"github.com/viruslox/vlx_frameflow/internal/security"
 	"github.com/viruslox/vlx_frameflow/internal/sysutils"
 )
 
@@ -40,8 +41,19 @@ var apiStartCmd = &cobra.Command{
 
 		r := gin.Default()
 
+		relayTLS, tlsErr := security.BuildClientTLSConfig(backendCfg.CACrt, "", "")
+		if tlsErr != nil {
+			sysutils.Warning("Failed to load relay CA (%s): %v — falling back to unverified TLS for outbound relay", backendCfg.CACrt, tlsErr)
+			relayTLS = nil
+		} else if backendCfg.CACrt != "" {
+			sysutils.Info("Strict TLS verification enabled for outbound SBC relay using CA: %s", backendCfg.CACrt)
+		}
+
 		tm := api.NewTicketManager()
 		apiHandlers := api.NewAPI(tm)
+		if relayTLS != nil {
+			apiHandlers.SetRelayTLSConfig(relayTLS)
+		}
 		apiHandlers.RegisterRoutes(r, true) // SERVER: relay-only routes
 
 		// WebSocket telemetry proxy (SERVER only). The SBC serves the real
@@ -61,7 +73,7 @@ var apiStartCmd = &cobra.Command{
 			}
 
 			// Legacy single-client WS (slot 0 / RelayClientHost).
-			legacyWS := api.NewClientWSProxy(clientHost, clientPort)
+			legacyWS := api.NewClientWSProxyWithTLS(clientHost, clientPort, relayTLS)
 			r.GET("/ws", func(c *gin.Context) {
 				legacyWS.ServeHTTP(c.Writer, c.Request)
 			})
@@ -77,7 +89,7 @@ var apiStartCmd = &cobra.Command{
 				// Strip the peer selector: the SBC hub serves /ws, not /ws/<id>.
 				// The ticket query string is preserved.
 				c.Request.URL.Path = "/ws"
-				api.NewClientWSProxy(host, clientPort).ServeHTTP(c.Writer, c.Request)
+				api.NewClientWSProxyWithTLS(host, clientPort, relayTLS).ServeHTTP(c.Writer, c.Request)
 			})
 		}
 
@@ -109,7 +121,10 @@ var apiStartCmd = &cobra.Command{
 		if keyPath == "" {
 			keyPath = filepath.Join(secDir, "server.key")
 		}
-		caPath = filepath.Join(secDir, "ca.crt")
+		caPath = backendCfg.CACrt
+		if caPath == "" {
+			caPath = filepath.Join(secDir, "ca.crt")
+		}
 		if _, err := os.Stat(caPath); os.IsNotExist(err) {
 			caPath = "" // optional; StartServer tolerates an empty CA path
 		}

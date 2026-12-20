@@ -33,6 +33,11 @@ allowed_origins="127.0.0.1"
 # Optional TLS server certificate and key paths for the relay API.
 server_crt="/opt/VLX_FrameFlow/certs/server.crt"
 server_key="/opt/VLX_FrameFlow/certs/server.key"
+# Optional Server Root CA certificate for strict TLS chain + SAN verification when
+# relaying HTTPS/WSS requests to remote SBC clients (signed by per-peer Intermediate CAs).
+# Leave empty on legacy self-signed SBCs; set to "/opt/VLX_FrameFlow/certs/ca.crt"
+# after deploying peer bundles generated via 'VLX_FrameFlow_SRV pki issue-peer <name>'.
+ca_crt=""
 
 # Server Relay -> Client API Target (Legacy Single-Client Fallback)
 # Address of the remote Client API on the far side of the MLVPN tunnel, used when

@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/viruslox/vlx_frameflow/internal/config"
 	"github.com/viruslox/vlx_frameflow/internal/network"
+	"github.com/viruslox/vlx_frameflow/internal/security"
 	"github.com/viruslox/vlx_frameflow/internal/ui"
 )
 
@@ -53,23 +54,16 @@ func main() {
 		log.Fatalf("Failed to parse backend URL: %v", err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
-	if cfg.ClientCrt != "" && cfg.ClientKey != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.ClientCrt, cfg.ClientKey)
-		if err != nil {
-			log.Fatalf("Failed to load client certificate: %v", err)
-		}
-		proxy.Transport = &http.Transport{
-			TLSNextProto: make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-			TLSClientConfig: &tls.Config{
-				Certificates:       []tls.Certificate{cert},
-				InsecureSkipVerify: true,
-			},
-		}
-	} else {
-		proxy.Transport = &http.Transport{
-			TLSNextProto:    make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		}
+	tlsCfg, err := security.BuildClientTLSConfig(cfg.CACrt, cfg.ClientCrt, cfg.ClientKey)
+	if err != nil {
+		log.Fatalf("Failed to build backend TLS config: %v", err)
+	}
+	if cfg.CACrt != "" {
+		log.Printf("Strict TLS verification enabled for backend using CA: %s", cfg.CACrt)
+	}
+	proxy.Transport = &http.Transport{
+		TLSNextProto:    make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
+		TLSClientConfig: tlsCfg,
 	}
 	backendAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", cfg.BackendUser, cfg.BackendPass)))
 

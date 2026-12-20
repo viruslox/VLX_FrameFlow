@@ -66,16 +66,25 @@ func ResolvePeerClientHost(slot int, fallbackHost string) (string, error) {
 }
 
 // NewClientWSProxy builds a reverse proxy to a client's WebSocket telemetry hub
-// at https://host:port. It strips the browser Origin so the SBC's CheckOrigin
-// treats the upgrade as a non-cross-origin (tunnelled) request and accepts it,
-// mirroring how the HTTP relay avoids imposing CORS on relayed calls. The
-// ticket is validated on the SBC, so no auth logic lives here.
+// at https://host:port using legacy TLS settings. For strict Root CA
+// verification, use NewClientWSProxyWithTLS.
 func NewClientWSProxy(host, port string) *httputil.ReverseProxy {
+	return NewClientWSProxyWithTLS(host, port, nil)
+}
+
+// NewClientWSProxyWithTLS builds a reverse proxy to a client's WebSocket
+// telemetry hub at https://host:port using tlsCfg (or InsecureSkipVerify when
+// tlsCfg is nil). It strips the browser Origin so the SBC's CheckOrigin treats
+// the upgrade as a non-cross-origin (tunnelled) request and accepts it.
+func NewClientWSProxyWithTLS(host, port string, tlsCfg *tls.Config) *httputil.ReverseProxy {
 	target := &url.URL{Scheme: "https", Host: fmt.Sprintf("%s:%s", host, port)}
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	if tlsCfg == nil {
+		tlsCfg = &tls.Config{InsecureSkipVerify: true}
+	}
 	proxy.Transport = &http.Transport{
-		TLSNextProto: make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		TLSNextProto:    make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
+		TLSClientConfig: tlsCfg,
 	}
 	origDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {

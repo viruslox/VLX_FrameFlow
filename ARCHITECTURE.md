@@ -54,7 +54,7 @@ flowchart LR
     CB   -- "HTTP Control API :8780" --> PF
     PF   -- "HUD & Map overlays → Z-layer" --> VB
     RMTX -- "WebRTC/WHEP → Z-layer" --> VB
-    CB   -- "IPC /tmp/vlx_control.sock" --> VB
+    CB   -- "IPC /opt/sockets/vlx_control.sock" --> VB
     VB   -- "RTMP 127.0.0.1:1999/streamout" --> VMTX
     VMTX -- "RTMPS" --> TW
     CB   -- "EventSub · Helix · API" --> TW
@@ -77,12 +77,12 @@ The reference deployment is a **single VPS** that co-hosts the FrameFlow Server,
 | :--- | :--- | :--- | :--- |
 | FrameFlow | Client API (Gin) | `9090` | `/api/<module>/…` on the SBC |
 | FrameFlow | Server relay | `127.0.0.1:9090` | `/api/v1/relay/*`, `/api/v1/peer/:id/*` |
-| FrameFlow | Frontend (Svelte) | `8080` | Control panel + telemetry WS `/ws` |
+| FrameFlow | Frontend (Svelte) | `127.0.0.1:8080` (Server) · `8080` (SBC) | Control panel + telemetry WS `/ws` |
 | FrameFlow | MediaMTX ingest | SRT `8890` · RTMP `1935` · RTMPS `1936` · WebRTC `8889` · API `127.0.0.1:9997` | `cameraman` / `wificam` paths |
 | FrameFlow | gpsd | `1198` | local SBC GPS daemon |
 | PathFlow | Ingest & Overlay Server | `8010` | OsmAnd/Traccar HTTP ingest, WS `/ws`, `/overlay/hud`, `/overlay/map` |
 | PathFlow | Control API | `127.0.0.1:8780` | management REST (Basic Auth) |
-| PathFlow | Frontend (Svelte) | `8092` | Private ops map & admin GUI → Control API |
+| PathFlow | Frontend (Svelte) | `127.0.0.1:8092` | Private ops map & admin GUI → Control API |
 | ChatBridge | Server (chat/alert overlays) | `127.0.0.1:8000` | alerts, chat, emotes, scenes overlays |
 | ChatBridge | Control API | `127.0.0.1:8760` | management REST |
 | ChatBridge | Frontend (Svelte) | `127.0.0.1:8090` | GUI → control API |
@@ -173,9 +173,15 @@ The Server's MediaMTX maintains a background `ffmpeg -stream_loop` on an `/offli
 
 ## Security & execution flow
 
-### Zero-trust mTLS
+### Hierarchical PKI & mTLS (`PKI_SwissKnife`)
 
-The Client generates a local CA on first run (`/opt/VLX_FrameFlow/certs/`), provisions signed client certificates for authorized remote UI instances, and enforces `tls.RequireAndVerifyClientCert`, rejecting any connection not signed by the local CA.
+The **Server (VPS)** is the sole trust anchor and runs **[PKI_SwissKnife](https://github.com/viruslox/PKI_SwissKnife)** as the unprivileged `frameflow` user (`~/Projects/PKI_SwissKnife`, workspace `/opt/VLX_FrameFlow/pki`):
+
+- **Root CA (`VLX_StreamFlow_Root_CA`, ECDSA P-384):** lives exclusively on the Server (`/opt/VLX_FrameFlow/pki/private/`, mode `0700`/`0600`). Only the public certificate (`/opt/VLX_FrameFlow/certs/ca.crt`, `0644`) is published so Apache (`www-data`) and services can verify chains.
+- **Server & Frontend leaf certificates (`frameflow-server`, `frontend01`):** issued directly under the Root CA (depth 1, compatible with Apache `SSLVerifyDepth 1`) with real DNS+IP SANs (`localhost`, `127.0.0.1`, `::1`, and server tunnel IPs).
+- **Per-Peer Intermediate CAs (`<peer>-ca`, `pathlen:0`):** provisioned via `VLX_FrameFlow_SRV pki issue-peer <peer>` for each field SBC (Orange Pi 5 Plus / Radxa Rock 5T). The exported bundle (`/opt/VLX_FrameFlow/pki/bundles/<peer>/`) contains the peer Intermediate CA key/chain and an RFC 8446 fullchain `server.crt` (`leaf + intermediate`), **never** the Server Root CA private key. A lost or compromised SBC can be revoked individually via CRL in `VLX_FrameFlow_SRV pki menu` without re-keying other units.
+- **Zero-breakage TLS verification opt-in:** setting `ca_crt="/opt/VLX_FrameFlow/certs/ca.crt"` in `frameflow.settings` (Server relay → SBC) and `frontend.settings` (Frontend → Backend) switches outbound TLS from legacy `InsecureSkipVerify: true` to strict Root CA + SAN verification.
+- **Apache mTLS note:** browser client certificates signed directly by the Root CA work with `SSLVerifyDepth 1`; if browser certificates are signed by an Intermediate CA, set `SSLVerifyDepth 2` in the Apache VirtualHost.
 
 ### "Build as User, Run as Root"
 
@@ -193,7 +199,7 @@ Unprivileged Client CLI commands wrap themselves in `sudo` to invoke hidden inte
 
 **Multi-Client:** When a peer registry (`peers.yaml`) is present, requests should use `/api/v1/peer/<id>/*path` (where `<id>` is a peer name or slot). The Server intercepts this, looks up the peer's derived `client_tun_ip`, and dynamically forwards the request to `https://<client_tun_ip>:9090/api<path>`.
 
-All relays use `InsecureSkipVerify: true` — safe because the MLVPN tunnel is encrypted, isolated, and the Client uses self-signed local certs.
+When `ca_crt` is set in `frameflow.settings`, both the HTTP relay and WebSocket proxy verify each remote SBC's fullchain (`leaf + peer Intermediate CA`) against the Server Root CA (`InsecureSkipVerify: false`). When `ca_crt` is left empty (legacy upgrades), they fall back to `InsecureSkipVerify: true` over the encrypted MLVPN tunnel.
 
 > [!NOTE]
 > **Firewall Dropping Symptom:** If the Server successfully routes a request to the correct tunnel IP, but the request hangs for ~2 minutes before returning a `502 Bad Gateway`, this indicates a TCP blackhole. It means the client device's firewall (e.g., `ufw`) is silently dropping incoming connections on port `9090` from the MLVPN interface. The client must explicitly allow TCP port 9090 traffic from the server's tunnel IP.
@@ -209,8 +215,12 @@ All relays use `InsecureSkipVerify: true` — safe because the MLVPN tunnel is e
 ```text
 /opt/VLX_FrameFlow/
 ├── bin/   ├── VLX_FrameFlow  ├── VLX_FrameFlow_SRV  └── vlx_frontend
-├── etc/   ├── frameflow.settings  ├── frontend.settings  └── mediamtx.settings
-└── certs/ ├── ca.crt  └── server.crt
+├── etc/   ├── frameflow.settings  ├── frontend.settings  ├── mediamtx.settings  └── peers.yaml
+├── certs/ ├── ca.crt (0644, Apache-readable)  ├── server.{crt,key}  └── frontend01.{crt,key}
+└── pki/   ├── certs/  ├── private/ (0700)  ├── config/  ├── keystores/ (0700)  └── bundles/<peer>/ (0700)
+
+~frameflow/Projects/
+└── PKI_SwissKnife/        # Cloned & updated via 'VLX_FrameFlow_SRV pki install'
 ```
 
 ---

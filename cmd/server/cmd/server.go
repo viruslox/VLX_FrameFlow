@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/viruslox/vlx_frameflow/internal/network"
 	"github.com/viruslox/vlx_frameflow/internal/sysutils"
 )
 
@@ -31,9 +32,11 @@ var serverCmd = &cobra.Command{
 				hasError = true
 			}
 
-			if _, err := sysutils.RunCommand(10*time.Second, "systemctl", "start", "frameflow-mlvpn.service"); err != nil {
-				sysutils.Error("Failed to start frameflow-mlvpn.service: %v", err)
-				hasError = true
+			for _, unit := range network.ServerMlvpnUnits() {
+				if _, err := sysutils.RunCommand(10*time.Second, "systemctl", "start", unit); err != nil {
+					sysutils.Error("Failed to start %s: %v", unit, err)
+					hasError = true
+				}
 			}
 
 			if !hasError {
@@ -46,13 +49,17 @@ var serverCmd = &cobra.Command{
 			if out, _ := sysutils.RunCommand(10*time.Second, "systemctl", "status", "frameflow-mptcp-proxy.service", "--no-pager"); out != "" {
 				fmt.Println(out)
 			}
-			if out, _ := sysutils.RunCommand(10*time.Second, "systemctl", "status", "frameflow-mlvpn.service", "--no-pager"); out != "" {
-				fmt.Println(out)
+			for _, unit := range network.ServerMlvpnUnits() {
+				if out, _ := sysutils.RunCommand(10*time.Second, "systemctl", "status", unit, "--no-pager"); out != "" {
+					fmt.Println(out)
+				}
 			}
 		case "stop":
 			sysutils.Info("Stopping server components...")
 			sysutils.RunCommand(10*time.Second, "systemctl", "stop", "frameflow-mptcp-proxy.service")
-			sysutils.RunCommand(10*time.Second, "systemctl", "stop", "frameflow-mlvpn.service")
+			for _, unit := range network.ServerMlvpnUnits() {
+				sysutils.RunCommand(10*time.Second, "systemctl", "stop", unit)
+			}
 			sysutils.Info("Killing possible orphan processes...")
 			sysutils.RunCommand(10*time.Second, "pkill", "-f", "ss-server")
 			sysutils.RunCommand(10*time.Second, "pkill", "-f", "ss-redir")

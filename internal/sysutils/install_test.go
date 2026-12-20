@@ -108,3 +108,17 @@ func TestMergeConfigs_YAMLAndKeyValFiles(t *testing.T) {
 		t.Errorf("expected obsolete top-level key legacyKey to be pruned, got:\n%s", mtxOut)
 	}
 }
+
+func TestApplyServerFrontendDefaults(t *testing.T) {
+	in := "# Frontend\nbind_address=0.0.0.0\nbind_port=8080\nuse_relay=false\nclient_crt=/opt/VLX_FrameFlow/certs/frontend01.crt\n"
+	out := applyServerFrontendDefaults(in)
+	if !strings.Contains(out, "bind_address=127.0.0.1\n") {
+		t.Errorf("expected bind_address=127.0.0.1, got:\n%s", out)
+	}
+	if !strings.Contains(out, "use_relay=true\n") {
+		t.Errorf("expected use_relay=true, got:\n%s", out)
+	}
+	if !strings.Contains(out, "bind_port=8080\n") || !strings.Contains(out, "client_crt=/opt/VLX_FrameFlow/certs/frontend01.crt\n") {
+		t.Errorf("expected unrelated keys preserved, got:\n%s", out)
+	}
+}

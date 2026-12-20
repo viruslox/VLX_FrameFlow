@@ -19,6 +19,7 @@ type FrontendConfig struct {
 	BackendPort string
 	ClientCrt   string
 	ClientKey   string
+	CACrt       string
 	// UseRelay selects how the served UI reaches the FrameFlow API. false =
 	// this frontend talks to a local Client (SBC) API directly (api/<module>).
 	// true = this frontend fronts a Server (VM), so all module calls must be
@@ -110,6 +111,8 @@ func LoadConfig(customPath string) *FrontendConfig {
 					config.ClientCrt = value
 				} else if key == "client_key" {
 					config.ClientKey = value
+				} else if key == "ca_crt" {
+					config.CACrt = value
 				}
 			}
 		}
@@ -150,6 +153,9 @@ func LoadConfig(customPath string) *FrontendConfig {
 	if envClientKey := os.Getenv("client_key"); envClientKey != "" {
 		config.ClientKey = envClientKey
 	}
+	if envCACrt := os.Getenv("ca_crt"); envCACrt != "" {
+		config.CACrt = envCACrt
+	}
 	if envUseRelay := os.Getenv("use_relay"); envUseRelay != "" {
 		v := strings.ToLower(envUseRelay)
 		config.UseRelay = (v == "true" || v == "yes" || v == "1")
@@ -169,6 +175,7 @@ type BackendConfig struct {
 	AllowedOrigins []string
 	ServerCrt      string
 	ServerKey      string
+	CACrt          string
 	// RelayClientHost/Port are the address of the *remote* Client API on the
 	// far side of the MLVPN tunnel, used by the Server's relay proxy. These are
 	// distinct from BindAddress/BindPort, which are where this Server's own
@@ -255,6 +262,8 @@ func LoadBackendConfig(customPath string) *BackendConfig {
 					config.ServerCrt = value
 				} else if key == "server_key" {
 					config.ServerKey = value
+				} else if key == "ca_crt" {
+					config.CACrt = value
 				} else if key == "relay_client_host" {
 					config.RelayClientHost = value
 				} else if key == "relay_client_port" {
@@ -296,6 +305,9 @@ func LoadBackendConfig(customPath string) *BackendConfig {
 	}
 	if envServerKey := os.Getenv("server_key"); envServerKey != "" {
 		config.ServerKey = envServerKey
+	}
+	if envCACrt := os.Getenv("ca_crt"); envCACrt != "" {
+		config.CACrt = envCACrt
 	}
 	if envRelayHost := os.Getenv("relay_client_host"); envRelayHost != "" {
 		config.RelayClientHost = envRelayHost
