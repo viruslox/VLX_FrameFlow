@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -27,13 +28,15 @@ type API struct {
 	relayDefaultAuth string
 }
 
+const defaultRelayTimeout = 30 * time.Second
+
 func NewAPI(tm *TicketManager) *API {
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 	}
 	return &API{
 		ticketManager: tm,
-		relayClient:   &http.Client{Transport: tr},
+		relayClient:   &http.Client{Transport: tr, Timeout: defaultRelayTimeout},
 	}
 }
 
@@ -99,6 +102,7 @@ func (a *API) SetRelayTLSConfig(tlsCfg *tls.Config) {
 		return
 	}
 	a.relayClient = &http.Client{
+		Timeout: defaultRelayTimeout,
 		Transport: &http.Transport{
 			TLSClientConfig: tlsCfg,
 		},
@@ -237,6 +241,36 @@ func (a *API) handleRelayPeer(c *gin.Context) {
 	a.relayTo(c, clientHost, clientPort, c.Param("path"))
 }
 
+// hopByHopHeaders lists RFC 7230 Section 6.1 hop-by-hop headers that a reverse
+// proxy/relay must not forward blindly between client and upstream.
+var hopByHopHeaders = map[string]bool{
+	"Connection":          true,
+	"Keep-Alive":          true,
+	"Proxy-Authenticate":  true,
+	"Proxy-Authorization": true,
+	"Te":                  true,
+	"Trailers":            true,
+	"Transfer-Encoding":   true,
+	"Upgrade":             true,
+}
+
+func isHopByHopHeader(name string, connTokens map[string]bool) bool {
+	canonical := http.CanonicalHeaderKey(name)
+	return hopByHopHeaders[canonical] || connTokens[canonical]
+}
+
+func parseConnectionHeaderTokens(h http.Header) map[string]bool {
+	tokens := map[string]bool{}
+	for _, val := range h.Values("Connection") {
+		for _, part := range strings.Split(val, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				tokens[http.CanonicalHeaderKey(t)] = true
+			}
+		}
+	}
+	return tokens
+}
+
 // relayTo transparently forwards the current request to
 // https://clientHost:clientPort/api<path>, copying method, headers, query,
 // request body, and the full response.
@@ -247,15 +281,19 @@ func (a *API) relayTo(c *gin.Context, clientHost, clientPort, path string) {
 		targetURL += "?" + c.Request.URL.RawQuery
 	}
 
-	// Construct a new http.Request
-	req, err := http.NewRequest(c.Request.Method, targetURL, c.Request.Body)
+	// Construct a context-bound http.Request so client disconnects cancel upstream I/O
+	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, targetURL, c.Request.Body)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create request"})
 		return
 	}
 
-	// Copy headers
+	// Copy end-to-end request headers (skipping RFC 7230 hop-by-hop headers)
+	reqConnTokens := parseConnectionHeaderTokens(c.Request.Header)
 	for name, values := range c.Request.Header {
+		if isHopByHopHeader(name, reqConnTokens) {
+			continue
+		}
 		for _, value := range values {
 			req.Header.Add(name, value)
 		}
@@ -272,8 +310,12 @@ func (a *API) relayTo(c *gin.Context, clientHost, clientPort, path string) {
 	}
 	defer resp.Body.Close()
 
-	// Copy response headers
+	// Copy end-to-end response headers (skipping RFC 7230 hop-by-hop headers)
+	respConnTokens := parseConnectionHeaderTokens(resp.Header)
 	for name, values := range resp.Header {
+		if isHopByHopHeader(name, respConnTokens) {
+			continue
+		}
 		for _, value := range values {
 			c.Writer.Header().Add(name, value)
 		}
